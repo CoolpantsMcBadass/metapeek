@@ -1,0 +1,14 @@
+{
+  "name": "metapeek",
+  "version": "0.1.0",
+  "description": "Drop a document in, see everything it quietly remembers about you.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "inspect": "node tools/inspect.js"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

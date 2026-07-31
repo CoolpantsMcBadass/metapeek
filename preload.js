@@ -1,0 +1,25 @@
+'use strict';
+// The only bridge between the page and the system. Everything is a named
+// call; the renderer never gets fs, Node, or a way to reach the network.
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('metapeek', {
+  // Electron 32+ removed File.path; this is the supported replacement.
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || null;
+    } catch {
+      return null;
+    }
+  },
+  analyzePath: (p) => ipcRenderer.invoke('analyze-path', p),
+  analyzeBuffer: (name, bytes) => ipcRenderer.invoke('analyze-buffer', { name, bytes }),
+  pickFiles: (multiple) => ipcRenderer.invoke('pick-files', !!multiple),
+  scrubFile: (p) => ipcRenderer.invoke('scrub-file', p),
+  reveal: (p) => ipcRenderer.invoke('reveal', p),
+  saveText: (text, defaultName) => ipcRenderer.invoke('save-text', { text, defaultName }),
+  onMenu: (fn) => ipcRenderer.on('menu', (_e, action) => fn(action)),
+  onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
+  onOpenPair: (fn) => ipcRenderer.on('open-pair', (_e, pair) => fn(pair)),
+  onStatus: (fn) => ipcRenderer.on('status', (_e, text) => fn(text)),
+});

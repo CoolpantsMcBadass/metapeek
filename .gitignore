@@ -1,0 +1,16 @@
+# Electron itself is 250 MB and is restored by `npm install`.
+node_modules/
+
+# Build output, if the app is ever packaged.
+dist/
+out/
+*.app
+*.dmg
+
+# macOS
+.DS_Store
+
+# Cleaned copies and reports written while testing against real documents.
+*(scrubbed).*
+* — metadata.md
+* — metadata.json

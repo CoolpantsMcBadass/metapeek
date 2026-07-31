@@ -1,0 +1,237 @@
+# MetaPeek
+
+Drop a document in, see everything it quietly remembers: who touched it, how
+long they worked on it, and what it gives away about them.
+
+A desktop app for macOS. Everything happens locally — there is no network code
+in the app at all — and your original file is never modified.
+
+## Running it
+
+```
+npm install
+npm start
+```
+
+Or open a file straight away:
+
+```
+npm start -- ~/Desktop/report.docx
+npm start -- fileA.docx fileB.docx     # compares the two
+```
+
+## What it reads
+
+| Family | Formats | Notable things it finds |
+| --- | --- | --- |
+| Office Open XML | `.docx .docm .xlsx .xlsm .pptx .pptm` and templates | Editing time, save count, **editing-session IDs** (RSIDs, which also link documents that have swapped content), tracked changes with author names, comment authors and their sign-in addresses, hidden text, hidden sheets, speaker notes, linked network paths, custom and SharePoint properties, macros, EXIF in embedded photos |
+| OpenDocument | `.odt .ods .odp .odg` | Editing duration, save cycles, both author names, tracked changes, user-defined fields |
+| Legacy Office | `.doc .xls .ppt .msg` | Summary property sets, total editing time, **the last places the file was saved** including usernames and network shares |
+| PDF | `.pdf` | Document info, XMP including Adobe's own edit history, appended revisions (earlier versions still inside), annotation authors, JavaScript, embedded files |
+| RTF | `.rtf` | The `\info` group: author, operator, edit minutes, generator |
+| Images | `.jpg .png .tiff .heic .webp` | GPS coordinates, camera and lens model, **serial numbers**, capture dates, editing software |
+
+Anything else falls back to file system details plus a scan for readable
+paths and addresses.
+
+### Files stored in iCloud
+
+Under iCloud Drive's "Optimize Mac Storage", files you have not opened recently
+are evicted: the name stays on disk, the contents live only in iCloud. Reading
+one triggers a download, and a stalled download surfaces as
+`ETIMEDOUT: connection timed out, read` — which is why it tends to happen on
+older files.
+
+MetaPeek handles this rather than failing. It detects an evicted file before
+reading (real size, zero blocks on disk), asks the file provider to fetch it,
+waits for the contents to land, and retries the read up to three times, showing
+progress while it waits. Errors that a retry cannot fix, such as a missing file
+or a permissions problem, fail immediately instead of stalling. If the download
+genuinely times out, the message names iCloud as the cause and says what to do
+about it instead of printing the errno.
+
+## What it works out
+
+**Everyone who has touched it.** One list of every name the file carries, with
+what each person did and where that came from: the author and last-saver fields,
+tracked-change and comment authors, sign-in addresses, usernames recovered from
+stored file paths, and the organisation on the file. Office defaults like
+"Windows User" are marked as defaults rather than presented as people.
+
+**The work behind it.** Editing time, how many editing sessions the text
+arrived in, and how much of the finished text the recorded time can actually
+account for. At a generous composing pace of 25 words a minute, a document
+with 3,000 words and 2 minutes on the clock reports that about 2% of it could
+have been typed there; the rest arrived by paste, template or dictation. Where
+tracked changes exist, words added and removed are counted per person from the
+text itself rather than estimated.
+
+The size of Word's RSID table is **not** reported as a figure. Word mints an ID
+per editing session and never clears the table, and IDs travel with pasted
+content, so the count is inflated by sessions that happened in other documents
+entirely — on real files it runs two to four times the number attached to
+surviving text. What is reported instead is where the text sits across those
+IDs, which is the measurement that means something. See "How it was made"
+below. The raw counts stay in the field list as the evidence behind it, and
+editing time is divided by the save count rather than by any of them.
+
+**Its life so far.** Every timestamp on one strip, from the document's own
+properties, the zip wrapper, tracked changes, XMP history and the file system,
+each labelled with where it came from.
+
+**What it gives away.** Findings ranked by how much they identify you, each
+with a plain-English explanation and what to do about it.
+
+**What does not add up.** Contradictions between the file's own records:
+modified before created, dates in the future, a Word file Word never saved,
+2,000 words with two minutes on the clock, internal and external dates that
+disagree.
+
+## Cleaning a file
+
+For zip-based Office and OpenDocument files, and for JPEG and PNG, MetaPeek
+writes a cleaned **copy** next to the original. It refuses to rewrite PDFs and
+legacy Office files rather than risk corrupting them, and tells you what to do
+instead.
+
+The test for a cleaned copy is that MetaPeek's own report on it comes back
+empty, so everything the report can read is something the scrub has to remove:
+
+- author, last-saved-by, company, manager, title, subject, keywords, comments
+- the created, modified and last-printed dates
+- editing time, revision count and template path
+- **the editing-session IDs**, which otherwise still record how many sittings
+  the text was built up over
+- custom and SharePoint properties, and the account addresses stored behind
+  comments in `word/people.xml`
+- every name in tracked changes and comments, renamed to "Author"
+- **Office add-in parts**, along with the relationships and content-type
+  entries that point at them
+- **citation-manager field codes**, whose payload carries the account and
+  library IDs of whoever inserted the reference. The field is emptied rather
+  than deleted, so the page still reads identically; only the live link back
+  to Zotero or Mendeley is broken
+- the stored list of headings, sheet names and slide titles, which survives
+  deleting the content it describes
+- EXIF and location data in embedded photos, and the timestamps on every part
+  inside the package
+
+The cleaned copy also gets Word's own "remove personal information on save"
+switch turned on. That is true of it, and it stops the file from incriminating
+itself: an empty session table with a zeroed clock is otherwise one of the
+signs of a document Word never wrote.
+
+Comments themselves are left in place. They are content rather than metadata,
+and the report says plainly that they are still there.
+
+## How it was made
+
+The report leads with what the file says about its own making, when it says
+anything at all. The measurement behind most of it is where the text sits.
+
+Word tags every run of text with the ID of the editing session that produced
+it. Text typed over days spreads thinly across many tags. Text pasted,
+imported or generated arrives under one. MetaPeek measures that spread rather
+than counting the tags, because the count is inflated by IDs that travel with
+pasted content and says almost nothing on its own.
+
+One tag is not enough on its own: somebody who opens Word, writes for two
+hours and saves once leaves one tag too. The editing clock separates the two.
+If the recorded time can account for the words, one session means one sitting
+and nothing is reported.
+
+Measured against real documents, the two populations separate cleanly: files
+written by hand keep their largest block under about three quarters of the
+text, while pasted and generated ones sit at 90% and above. Nothing is said
+about the middle, because nothing certain can be.
+
+The other signs:
+
+- a document library named in the properties (python-docx, Aspose, Pandoc,
+  docx4j, a PDF generator, a headless browser)
+- an Office add-in that was open on the document, identified by its store ID.
+  Grammarly is the one currently named; anything else is reported honestly as
+  an add-in with its ID. Citation managers are read from their field codes
+- the creation stamp `2013-12-23T23:15:00Z`, which is the date baked into the
+  blank template python-docx ships with
+- Word's own word and character counters left at zero while the body holds text
+- no revision-save IDs at all in a file that says Word wrote it
+- an editing clock reading zero, unless the text's spread across sessions
+  shows real editing anyway
+- an editing clock longer than the gap between the creation and modification
+  dates, which is impossible unless a date was changed
+- a file created before the version of Word that claims to have written it
+  was released
+
+None of these prove anything on its own, and the wording in the app says so.
+A report produced by a system legitimately has a library's name on it; a
+document assembled from a template legitimately inherits its dates. What the
+section reports is what the file's own bookkeeping supports.
+
+## Development
+
+```
+node tools/selftest.js          # 40 checks against synthetic fixtures
+node tools/inspect.js file.pdf  # terminal report, no Electron needed
+node tools/inspect.js file.pdf --json
+```
+
+`tools/selftest.js` builds files that contain exactly the things MetaPeek claims
+to find — GPS in a photo, tracked changes, hidden text, network paths — and
+asserts it finds them. It also checks that random bytes produce no findings at
+all, which is the failure mode that matters most: a tool like this is only
+useful if you can trust it when it says nothing is there.
+
+## Layout
+
+```
+main.js          Electron main process; all file reading and parsing
+preload.js       the only bridge to the window
+lib/zip.js       ZIP reader and writer (no dependencies)
+lib/xml.js       small XML scanner for Office metadata parts
+lib/ooxml.js     Word, Excel, PowerPoint
+lib/odf.js       OpenDocument
+lib/ole.js       Compound File Binary Format, legacy Office
+lib/pdf.js       PDF info dictionary, XMP, structure
+lib/rtf.js       RTF \info group
+lib/image.js     EXIF, XMP and PNG chunks
+lib/analyze.js   picks a parser, derives effort, anomalies, de-duplicates
+lib/scrub.js     writes cleaned copies
+lib/readfile.js  reading that survives iCloud eviction and slow fetches
+renderer/        the interface
+```
+
+The app has no runtime dependencies beyond Electron itself. Every format is
+parsed from the bytes up.
+
+## The window
+
+MetaPeek opens as a 420-point inspector palette rather than a document window,
+so it can sit beside the file it is describing.
+
+A report opens as the file name, the whole life of the document drawn as one
+strip of ticks, and a block of plain answers: time spent editing, words, how
+many editing sessions the text arrived in, how much of it was written
+elsewhere, first to last edit, who is named, which add-ins were used. No
+explanations, no clicking.
+
+When a file carries a strong or moderate sign of how it was made, that sign
+appears in the summary too, named for what it shows — "Text arrived in one
+block", "Built by a program" — rather than as a severity word. A grade with no
+subject is not information.
+
+Every section below that starts shut. Each one shows a tally, so a file with
+something to say says so without being opened. Opening a section is how you
+ask for the reasoning: a stat explains itself when you click it, and a finding
+opens past its first two lines.
+
+Appearance is under View > Appearance: Light, Dark, or Match System. The
+choice is saved in `settings.json` in the app's user-data folder and applied
+through `nativeTheme`, so the stylesheet's `prefers-color-scheme` rules do the
+work and know nothing about the setting.
+
+Two rules the interface has to keep. Nothing may depend on an animation
+actually running — a window that is behind another one has its animations
+throttled, so an entrance with a delay would leave real content invisible.
+And scroll anchoring is off on the scrolling pane, because reports are built
+by appending and Chromium reads that as the page growing under the reader.

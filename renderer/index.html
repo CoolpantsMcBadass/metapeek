@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'">
+<title>MetaPeek</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Always visible: what is on the bench right now. Doubles as the drag handle. -->
+<header class="titlebar">
+  <span class="titlebar-name" id="titlebar-name">MetaPeek</span>
+</header>
+
+<main id="app">
+  <!-- Idle -->
+  <section class="screen idle" id="idle">
+    <div class="frame" aria-hidden="true"></div>
+    <div class="strip strip-blank" aria-hidden="true">
+      <span class="tick"></span><span class="tick"></span><span class="tick"></span>
+      <span class="tick"></span><span class="tick"></span>
+    </div>
+    <h1 class="wordmark">MetaPeek</h1>
+    <p class="idle-line">Drop a document here.</p>
+    <button class="btn btn-key" id="browse">Choose a file</button>
+    <p class="idle-fine">Word, Excel, PowerPoint, OpenDocument, PDF, RTF and photos.
+      Nothing leaves this Mac and your file is never changed.</p>
+  </section>
+
+  <!-- Reading -->
+  <section class="screen busy hidden" id="busy">
+    <p class="kicker">Reading</p>
+    <p class="busy-name" id="busy-name">file</p>
+    <div class="scanline"></div>
+    <p class="busy-status" id="busy-status"></p>
+  </section>
+
+  <!-- Result -->
+  <section class="screen sheet hidden" id="sheet"></section>
+
+  <!-- Two files -->
+  <section class="screen sheet hidden" id="compare"></section>
+</main>
+
+<footer class="tray hidden" id="tray"></footer>
+
+<div class="veil" id="veil" aria-hidden="true">
+  <p class="veil-hint" id="veil-hint">One file</p>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
