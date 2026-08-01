@@ -4,11 +4,71 @@
   "description": "Drop a document in, see everything it quietly remembers about you.",
   "main": "main.js",
   "private": true,
+  "author": "William Parker",
+  "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "inspect": "node tools/inspect.js"
+    "test": "node tools/selftest.js",
+    "inspect": "node tools/inspect.js",
+    "icon": "node build/make-icon.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
   },
   "devDependencies": {
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.williamparker.metapeek",
+    "productName": "MetaPeek",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "renderer/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "build/icon.icns",
+      "darkModeSupport": true,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ],
+      "extendInfo": {
+        "NSHumanReadableCopyright": "MetaPeek reads files on this machine only. It has no network code."
+      }
+    },
+    "dmg": {
+      "title": "MetaPeek"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "doc", "xls", "ppt", "msg"],
+        "name": "Office document",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["odt", "ods", "odp", "odg"],
+        "name": "OpenDocument file",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["pdf", "rtf"],
+        "name": "Document",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["jpg", "jpeg", "png", "tiff", "tif", "heic", "webp"],
+        "name": "Image",
+        "role": "Viewer"
+      }
+    ]
   }
 }

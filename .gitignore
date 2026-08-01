@@ -1,11 +1,13 @@
 # Electron itself is 250 MB and is restored by `npm install`.
 node_modules/
 
-# Build output, if the app is ever packaged.
+# Packaging output. build/ itself is source — the icon and the script that
+# draws it — but everything electron-builder writes is disposable.
 dist/
 out/
 *.app
 *.dmg
+build/*.iconset/
 
 # macOS
 .DS_Store

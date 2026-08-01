@@ -20,6 +20,26 @@ npm start -- ~/Desktop/report.docx
 npm start -- fileA.docx fileB.docx     # compares the two
 ```
 
+## Building an app
+
+```
+npm run dist     # dist/MetaPeek-0.1.0-arm64.dmg and the Intel one beside it
+npm run pack     # just the .app, no disk image, for a quick check
+```
+
+The build is unsigned, because signing needs a paid Apple developer account.
+macOS quarantines anything unsigned that arrives from elsewhere, so a copy
+handed to someone else opens with "MetaPeek is damaged and can't be opened",
+which is Gatekeeper being misleading rather than a real problem. The fix, once,
+after dragging it to Applications:
+
+```
+xattr -dr com.apple.quarantine /Applications/MetaPeek.app
+```
+
+The app registers as a **viewer** for the formats it reads, so it appears under
+"Open With" for a document without ever becoming the default for one.
+
 ## What it reads
 
 | Family | Formats | Notable things it finds |
@@ -199,10 +219,30 @@ lib/analyze.js   picks a parser, derives effort, anomalies, de-duplicates
 lib/scrub.js     writes cleaned copies
 lib/readfile.js  reading that survives iCloud eviction and slow fetches
 renderer/        the interface
+build/           the icon, and the script that draws it
 ```
 
 The app has no runtime dependencies beyond Electron itself. Every format is
-parsed from the bytes up.
+parsed from the bytes up. The packager is a dev dependency and nothing in
+`lib/` or `renderer/` knows it exists.
+
+## The icon
+
+`build/make-icon.js` draws it and bakes the `.icns`, so the icon is source
+rather than a binary someone has to keep in sync:
+
+```
+npm run icon                        # redraw build/icon.svg, .icns and .png
+node build/make-icon.js --preview   # write both colour variants to look at
+```
+
+It is the report in one picture: a page, and under the writing the band of
+ticks the report opens with — the part of the document the document does not
+show you. It uses the interface's own tokens, so the icon and the window are
+demonstrably the same object.
+
+Running from source there is no bundle to take a Dock icon from, so the app
+sets one itself; a packaged build gets it from the bundle instead.
 
 ## The window
 

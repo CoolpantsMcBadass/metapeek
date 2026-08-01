@@ -10,6 +10,7 @@ const { scrub, scrubbedName } = require('./lib/scrub');
 const { readResilient, describeReadError } = require('./lib/readfile');
 
 const MAX_BYTES = 512 * 1024 * 1024;
+const DEV_ICON = path.join(__dirname, 'build', 'icon.png');
 let win = null;
 
 // --- appearance ---
@@ -48,6 +49,30 @@ async function setTheme(theme) {
   }
 }
 
+// Files that arrived before the page could listen for them. A cold "Open
+// With" hands macOS the file before the window exists, and the renderer only
+// has its listener once the page has loaded, so this has to be a queue and not
+// a timer — a timer races the load and drops the file without saying so.
+let pending = [];
+let rendererReady = false;
+
+function offerPaths(paths) {
+  if (!paths.length) return;
+  pending.push(...paths);
+  // macOS sends one open-file event per file in a multiple selection, back to
+  // back. Flushing on the next tick lets a pair arrive together and open as a
+  // comparison, rather than the second quietly replacing the first.
+  setImmediate(flushPending);
+}
+
+function flushPending() {
+  if (!rendererReady || !win || win.isDestroyed() || !pending.length) return;
+  const paths = pending;
+  pending = [];
+  if (paths.length > 1) win.webContents.send('open-pair', paths.slice(0, 2));
+  else win.webContents.send('open-path', paths[0]);
+}
+
 function createWindow() {
   // A palette, not a document window: narrow enough to sit beside the file
   // it is describing, tall enough to read a finding without scrolling.
@@ -60,6 +85,10 @@ function createWindow() {
     // Matches the title bar in the stylesheet, so the window does not flash
     // the wrong colour before the page paints.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1d1e' : '#e6e7e1',
+    // Only when running from source. A packaged app carries its icon in the
+    // bundle, and build/ is the packager's resource folder rather than
+    // something that ships inside it.
+    ...(app.isPackaged ? {} : { icon: DEV_ICON }),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -69,15 +98,15 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  rendererReady = false;
+  win.webContents.on('did-finish-load', () => {
+    rendererReady = true;
+    flushPending();
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // A file named on the command line opens straight away.
-  const queued = filesFromArgv(process.argv);
-  if (queued.length) {
-    win.webContents.once('did-finish-load', () => {
-      win.webContents.send(queued.length > 1 ? 'open-pair' : 'open-path', queued.length > 1 ? queued.slice(0, 2) : queued[0]);
-    });
-  }
+  offerPaths(filesFromArgv(process.argv));
 
   // Surface renderer errors in the terminal during development.
   win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
@@ -96,6 +125,13 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // A packaged app takes its Dock icon from the bundle. Running from source
+  // there is no bundle, so the Dock shows Electron's own icon unless we say
+  // otherwise — worth doing, because that is how this app is usually run.
+  if (process.platform === 'darwin' && !app.isPackaged) {
+    try { app.dock.setIcon(DEV_ICON); }
+    catch { /* Cosmetic. Never worth failing the launch over. */ }
+  }
   await loadSettings();
   buildMenu();
   createWindow();
@@ -108,11 +144,13 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Files dropped on the dock icon, or opened with "Open With".
+// Files dropped on the dock icon, or opened with "Open With". On a cold start
+// this fires before the app is ready, so the path waits in the queue until
+// there is a window with a page in it to receive it.
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
-  const send = () => win && win.webContents.send('open-path', filePath);
-  if (win) send(); else app.whenReady().then(() => setTimeout(send, 400));
+  if (app.isReady() && (!win || win.isDestroyed())) createWindow();
+  offerPaths([filePath]);
 });
 
 // Electron passes its own switches through argv, so only keep arguments
