@@ -108,9 +108,14 @@ function createWindow() {
   // A file named on the command line opens straight away.
   offerPaths(filesFromArgv(process.argv));
 
-  // Surface renderer errors in the terminal during development.
-  win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
-    if (level >= 2) console.error(`[renderer] ${message} (${sourceId}:${line})`);
+  // Surface renderer errors in the terminal during development. Electron 35
+  // collapsed this event's arguments into one object and made `level` a name
+  // rather than a number, so the old `level >= 2` test silently passed for
+  // every message — including the ones that are not problems.
+  win.webContents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+    if (level === 'error' || level === 'warning') {
+      console.error(`[renderer] ${message} (${sourceId}:${lineNumber})`);
+    }
   });
   win.webContents.on('render-process-gone', (_e, details) => {
     console.error('[renderer gone]', details.reason);
@@ -129,7 +134,8 @@ app.whenReady().then(async () => {
   // there is no bundle, so the Dock shows Electron's own icon unless we say
   // otherwise — worth doing, because that is how this app is usually run.
   if (process.platform === 'darwin' && !app.isPackaged) {
-    try { app.dock.setIcon(DEV_ICON); }
+    // app.dock is undefined when there is no Dock to talk to.
+    try { app.dock?.setIcon(DEV_ICON); }
     catch { /* Cosmetic. Never worth failing the launch over. */ }
   }
   await loadSettings();

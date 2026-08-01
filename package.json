@@ -15,7 +15,7 @@
     "dist": "electron-builder"
   },
   "devDependencies": {
-    "electron": "^33.0.0",
+    "electron": "^43.2.0",
     "electron-builder": "^26.15.3"
   },
   "build": {
@@ -38,7 +38,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ],
       "extendInfo": {
@@ -50,22 +53,49 @@
     },
     "fileAssociations": [
       {
-        "ext": ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "doc", "xls", "ppt", "msg"],
+        "ext": [
+          "docx",
+          "docm",
+          "xlsx",
+          "xlsm",
+          "pptx",
+          "pptm",
+          "doc",
+          "xls",
+          "ppt",
+          "msg"
+        ],
         "name": "Office document",
         "role": "Viewer"
       },
       {
-        "ext": ["odt", "ods", "odp", "odg"],
+        "ext": [
+          "odt",
+          "ods",
+          "odp",
+          "odg"
+        ],
         "name": "OpenDocument file",
         "role": "Viewer"
       },
       {
-        "ext": ["pdf", "rtf"],
+        "ext": [
+          "pdf",
+          "rtf"
+        ],
         "name": "Document",
         "role": "Viewer"
       },
       {
-        "ext": ["jpg", "jpeg", "png", "tiff", "tif", "heic", "webp"],
+        "ext": [
+          "jpg",
+          "jpeg",
+          "png",
+          "tiff",
+          "tif",
+          "heic",
+          "webp"
+        ],
         "name": "Image",
         "role": "Viewer"
       }
