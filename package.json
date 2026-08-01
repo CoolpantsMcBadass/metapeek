@@ -12,7 +12,8 @@
     "inspect": "node tools/inspect.js",
     "icon": "node build/make-icon.js",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "install-app": "bash tools/install-app.sh"
   },
   "devDependencies": {
     "electron": "^43.2.0",

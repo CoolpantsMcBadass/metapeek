@@ -23,9 +23,15 @@ npm start -- fileA.docx fileB.docx     # compares the two
 ## Building an app
 
 ```
-npm run dist     # dist/MetaPeek-0.1.0-arm64.dmg and the Intel one beside it
-npm run pack     # just the .app, no disk image, for a quick check
+npm run dist         # dist/MetaPeek-0.1.0-arm64.dmg and the Intel one beside it
+npm run pack         # just the .app, no disk image, for a quick check
+npm run install-app  # put the build in /Applications
 ```
+
+`install-app` picks the build matching this Mac's architecture, replaces
+whatever is installed, and registers it. It also takes the copy in `dist/`
+back out of the Launch Services database, because otherwise MetaPeek appears
+twice in every "Open With" menu.
 
 The build is unsigned, because signing needs a paid Apple developer account.
 macOS quarantines anything unsigned that arrives from elsewhere, so a copy
