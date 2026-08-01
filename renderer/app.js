@@ -353,8 +353,14 @@ function glance(r) {
   if (e.humanTime) add('Time spent editing', e.minutes === 0 ? 'None recorded' : e.humanTime);
   if (s.words) add('Words', s.words.toLocaleString());
 
-  if (e.textSessions) {
-    add('Text arrived in', `${e.textSessions} ${plural(e.textSessions, 'session', 'sessions')}`);
+  // The count of editing sessions is not the finding — how concentrated the
+  // text is within them is. A document built up by hand has no session
+  // holding much of it; one that arrived in a single operation has one
+  // holding nearly all of it. Lead with that share and leave the count to
+  // the stat below, which has room to explain what it counts.
+  if (e.textSessions && e.largestBlockShare != null) {
+    const share = Math.round(e.largestBlockShare * 100);
+    add('Largest single sitting', `${share}% of the text`, share >= 90 ? 'hot' : null);
   }
   // The share of the finished text the editing clock cannot account for.
   // Whatever the clock cannot cover was composed somewhere other than here.
@@ -492,8 +498,10 @@ function effortSec(r) {
   // travel with pasted content, so it is left in the raw fields.
   if (e.textSessions && e.bodyChars >= 600) {
     const pct = Math.round((e.largestBlockShare || 0) * 100);
-    lines.push(stat('Text arrived in', `${e.textSessions} ${plural(e.textSessions, 'session', 'sessions')}`,
-      `Word tags each run of text with the editing session that produced it. The words in this document carry ${e.textSessions} different ${plural(e.textSessions, 'tag', 'tags')}, and the largest single one accounts for ${pct}% of them. Text typed over time spreads across many tags; text pasted or generated elsewhere arrives under one.`));
+    lines.push(stat('Largest single sitting', `${pct}% of the text`,
+      `Every time Word saves a change it mints an ID for that editing session and stamps it on the text you touched. The words here carry ${e.textSessions} different ${plural(e.textSessions, 'stamp', 'stamps')}, and the biggest one covers ${pct}% of them. Text typed over time spreads thinly across many stamps; text pasted, imported or generated arrives under one. A stamp is a save rather than a sitting, so a long afternoon with a dozen saves leaves a dozen of them — which is why the share is the finding here and the count is not.`));
+    lines.push(stat('Editing sessions with text still in the file', String(e.textSessions),
+      'Sessions whose text was later deleted are not counted, and neither are the session IDs that travel into a file on pasted content. Word\'s own list of them is longer, and is left in the raw fields.'));
   }
   if (e.revisions) lines.push(stat('Times saved', String(e.revisions)));
   if (e.minutesPerSave) lines.push(stat('Average gap between saves', `${e.minutesPerSave} min`));
@@ -792,7 +800,7 @@ function toMarkdown(r) {
     L.push('## The work behind it', '');
     if (r.effort.humanTime) L.push(`- Editing time: ${r.effort.humanTime}`);
     if (r.effort.textSessions) {
-      L.push(`- Text arrived across ${r.effort.textSessions} editing session(s); the largest accounts for ${Math.round((r.effort.largestBlockShare || 0) * 100)}% of it`);
+      L.push(`- Largest single sitting: ${Math.round((r.effort.largestBlockShare || 0) * 100)}% of the text, out of ${r.effort.textSessions} editing session(s) with text still in the file`);
     }
     if (r.effort.revisions) L.push(`- Times saved: ${r.effort.revisions}`);
     if (r.stats.words) L.push(`- Words: ${r.stats.words.toLocaleString()}`);

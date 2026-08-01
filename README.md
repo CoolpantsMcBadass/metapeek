@@ -84,9 +84,9 @@ tracked-change and comment authors, sign-in addresses, usernames recovered from
 stored file paths, and the organisation on the file. Office defaults like
 "Windows User" are marked as defaults rather than presented as people.
 
-**The work behind it.** Editing time, how many editing sessions the text
-arrived in, and how much of the finished text the recorded time can actually
-account for. At a generous composing pace of 25 words a minute, a document
+**The work behind it.** Editing time, the share of the text that appeared in a
+single editing session, and how much of the finished text the recorded time can
+actually account for. At a generous composing pace of 25 words a minute, a document
 with 3,000 words and 2 minutes on the clock reports that about 2% of it could
 have been typed there; the rest arrived by paste, template or dictation. Where
 tracked changes exist, words added and removed are counted per person from the
@@ -256,10 +256,15 @@ MetaPeek opens as a 420-point inspector palette rather than a document window,
 so it can sit beside the file it is describing.
 
 A report opens as the file name, the whole life of the document drawn as one
-strip of ticks, and a block of plain answers: time spent editing, words, how
-many editing sessions the text arrived in, how much of it was written
-elsewhere, first to last edit, who is named, which add-ins were used. No
-explanations, no clicking.
+strip of ticks, and a block of plain answers: time spent editing, words, the
+largest single sitting, how much of it was written elsewhere, first to last
+edit, who is named, which add-ins were used. No explanations, no clicking.
+
+"Largest single sitting" is the share of the text carrying one editing-session
+stamp. It leads because it is the finding; the count of sessions is not, and it
+sits below in the section where there is room to say what it counts and what it
+leaves out. An earlier version led with that count and read as "how many times
+I sat down to work", which is not what Word records.
 
 When a file carries a strong or moderate sign of how it was made, that sign
 appears in the summary too, named for what it shows — "Text arrived in one
