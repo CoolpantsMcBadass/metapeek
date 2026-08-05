@@ -83,6 +83,18 @@ function buildDocx(opts) {
   return zip.write(parts);
 }
 
+// The workbook equivalent of buildDocx. xl/workbook.xml is where the sheet
+// list, the hidden sheets and the defined names all live.
+function buildXlsx(opts) {
+  const parts = [
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>') },
+    { name: 'docProps/core.xml', data: Buffer.from(CORE(opts)) },
+    { name: 'docProps/app.xml', data: Buffer.from(APP(opts)) },
+    { name: 'xl/workbook.xml', data: Buffer.from(opts.workbook) },
+  ];
+  return zip.write(parts);
+}
+
 // Word tags each run with the session that produced it. One tag across the
 // whole body means the text was deposited, not typed.
 function body(runs) {
@@ -241,6 +253,40 @@ check('finds tracked-change authors and warns', () => {
   const leak = r.leaks.find((l) => /tracked changes/i.test(l.title));
   assert(leak && leak.severity === 'high', 'tracked-changes leak raised as high');
   assert(/3 edits/.test(leak.detail), `edit count in detail, got: ${leak.detail}`);
+
+  // When each edit was made is half of what a tracked change gives away, and
+  // it used to be thrown away: one greedy run in the pattern swallowed the
+  // date before it could be captured, so every edit came out undated.
+  const edits = r.times.filter((t) => /tracked edit/i.test(t.label));
+  assert(edits.length >= 2, `tracked-change dates recorded, got ${JSON.stringify(edits)}`);
+  assert(edits.some((t) => t.date.startsWith('2024-02-01') && /Grace Hopper/.test(t.note)),
+    'Hopper’s first edit is dated');
+  assert(edits.some((t) => t.date.startsWith('2024-02-04') && /Grace Hopper/.test(t.note)),
+    'Hopper’s last edit is dated');
+  const group = r.groups.find((g) => /Tracked changes still/i.test(g.title));
+  assert(group.rows.some((row) => /last on 2024-02-03/.test(row.value)),
+    `Turing’s row is dated: ${JSON.stringify(group.rows)}`);
+});
+
+// Findings are drawn in the order they sit in the array, and everything that
+// names a person, an address or a path is added by the derived pass. Sorting
+// before that pass ran left a minor note above somebody's name.
+check('findings are ordered worst first', () => {
+  const r = analyze(buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 30, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z',
+    custom: '<Properties xmlns="p" xmlns:vt="v"><property fmtid="x" pid="2" name="Matter number">'
+      + '<vt:lpwstr>M-1099</vt:lpwstr></property></Properties>',
+  }), { name: 'matter.docx' });
+
+  const rank = { info: 0, low: 1, medium: 2, high: 3 };
+  for (const list of ['leaks', 'anomalies', 'origin']) {
+    const severities = r[list].map((f) => f.severity);
+    const sorted = [...severities].sort((a, b) => rank[b] - rank[a]);
+    assert.deepStrictEqual(severities, sorted, `${list} out of order: ${severities.join(', ')}`);
+  }
+  assert(r.leaks.length >= 2, 'this file has both a low and a high finding');
+  assert.strictEqual(r.leaks[0].severity, 'high', 'the name comes before the custom property');
 });
 
 check('finds comment authors and their account addresses', () => {
@@ -339,6 +385,30 @@ check('reads custom properties', () => {
   assert(r.emails.some((e) => e.address === 'legal@example.com'), 'email from custom property');
 });
 
+// A defined name is worth reporting for what it points at, not for its own
+// label. Listing only the labels left every row without a value, and rows
+// with no value are dropped, so this table never reached the panel at all.
+check('lists named ranges with the range each one points at', () => {
+  const r = analyze(buildXlsx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 30, words: 0,
+    created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z',
+    workbook: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="Workings" sheetId="2" state="hidden" r:id="rId2"/></sheets>
+      <definedNames>
+        <definedName name="Headcount">Workings!$B$2:$B$40</definedName>
+        <definedName name="LastYear">'C:\\Users\\jsmith\\Budgets\\[2023.xlsx]Sheet1'!$A$1</definedName>
+      </definedNames>
+    </workbook>`,
+  }), { name: 'budget.xlsx' });
+
+  const group = r.groups.find((g) => /Named ranges/i.test(g.title));
+  assert(group, 'the named-ranges table is reported at all');
+  const pairs = Object.fromEntries(group.rows.map((row) => [row.label, row.value]));
+  assert.strictEqual(pairs.Headcount, 'Workings!$B$2:$B$40', `got ${JSON.stringify(pairs)}`);
+  assert(/2023\.xlsx/.test(pairs.LastYear || ''), `the external target is shown: ${pairs.LastYear}`);
+  assert(r.leaks.some((l) => /hidden sheet/i.test(l.title)), 'the hidden sheet is still found');
+});
+
 console.log('\nEXIF');
 
 check('reads GPS coordinates out of a photo', () => {
@@ -374,6 +444,44 @@ check('handles a TIFF block with no GPS without inventing one', () => {
   const jpeg = buildExifJpeg(0, 0, {});
   const r = analyze(jpeg, { name: 'photo.jpg' });
   assert(!r.gpsPoints || !r.gpsPoints.length, 'null island is rejected as a real location');
+});
+
+// UserComment is prefixed with an 8-byte character-set marker that is not
+// part of what anybody wrote. Leaving it on reported the comment as
+// "ASCIIMeet me at the pier".
+check('reads a photo comment without its character-set marker', () => {
+  const { parseTiff: parse } = require('../lib/image');
+  const cases = [
+    ['ASCII\0\0\0', Buffer.from('Meet me at the pier', 'latin1')],
+    ['UNICODE\0', Buffer.from('Meet me at the pier', 'ucs2')],
+    ['\0\0\0\0\0\0\0\0', Buffer.from('Meet me at the pier', 'latin1')],
+  ];
+  for (const [marker, text] of cases) {
+    const payload = Buffer.concat([Buffer.from(marker, 'latin1'), text]);
+    const tiff = Buffer.alloc(160 + payload.length);
+    tiff.write('II', 0, 'latin1');
+    tiff.writeUInt16LE(42, 2);
+    tiff.writeUInt32LE(8, 4);
+    // IFD0: one entry, the pointer to the Exif sub-IFD at offset 60.
+    tiff.writeUInt16LE(1, 8);
+    tiff.writeUInt16LE(0x8769, 10);
+    tiff.writeUInt16LE(4, 12);
+    tiff.writeUInt32LE(1, 14);
+    tiff.writeUInt32LE(60, 18);
+    tiff.writeUInt32LE(0, 22);
+    // Exif IFD: one entry, UserComment, whose value lives at offset 120.
+    tiff.writeUInt16LE(1, 60);
+    tiff.writeUInt16LE(0x9286, 62);
+    tiff.writeUInt16LE(7, 64);
+    tiff.writeUInt32LE(payload.length, 66);
+    tiff.writeUInt32LE(120, 70);
+    tiff.writeUInt32LE(0, 74);
+    payload.copy(tiff, 120);
+
+    const out = parse(tiff);
+    assert.strictEqual(out && out.UserComment, 'Meet me at the pier',
+      `marker ${JSON.stringify(marker)} gave ${JSON.stringify(out && out.UserComment)}`);
+  }
 });
 
 console.log('\nEditing sessions');
