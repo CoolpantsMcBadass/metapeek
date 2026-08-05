@@ -47,6 +47,16 @@ body {
   user-select: none;
 }
 
+/* The theme button carries both icons and shows the one you would be
+   switching to, so nothing has to be redrawn in JavaScript. Swapping an
+   icon button's contents from script is how its SVG gets thrown away. */
+.tool-theme .i-sun { display: none; }
+:root[data-theme="dark"] .tool-theme .i-moon { display: none; }
+:root[data-theme="dark"] .tool-theme .i-sun { display: block; }
+
+/* The count sits beside the button now, so it needs a little room. */
+.tool-count { margin-right: 2px; }
+
 .colophon {
   flex: 0 0 auto;
   width: 420px;

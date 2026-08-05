@@ -18,6 +18,12 @@ connection even if it tried to: load the page, turn the network off, and it
 still works. That is a stronger promise than the desktop app can make, and it
 is the reason the web build exists.
 
+It opens light whatever your system is set to, matching the app's own default,
+with a button at the right of the toolbar to switch. The choice is remembered.
+`web/theme.js` is loaded from `<head>` rather than with the other scripts so
+that a stored preference is applied before the first paint; the page's CSP
+rules out doing that inline.
+
 The same parsers run in both builds. `lib/` is written for Node and the browser
 gets it through hand-written `Buffer`, `zlib` and SHA-256 shims, so there is one
 copy of the parsing code rather than two that drift. `tools/selftest-web.js`
@@ -237,10 +243,19 @@ node tools/selftest-web.js --list files.txt   # and whole reports, over real fil
 ```
 
 `docs/` is generated and committed, because that is what GitHub Pages serves.
-Do not edit `docs/app.js`, `docs/app.css`, `docs/bridge.js` or the bundle by
-hand; `tools/bundle.js` overwrites all four. Only `docs/index.html` and
-`docs/web.css` are written for the web, because they are the only things that
-genuinely differ. `npm test` fails if the committed build is stale.
+Do not edit `docs/app.js`, `docs/app.css`, `docs/bridge.js`, `docs/theme.js` or
+the bundle by hand; `tools/bundle.js` overwrites all five. Only
+`docs/index.html`, `docs/web.css` and `docs/favicon.svg` are written for the
+web, because they are the only things that genuinely differ. `npm test` fails
+if the committed build is stale.
+
+`docs/app.css` also picks up a generated block at the end. The app decides its
+theme in `main.js` and lets Chromium answer `prefers-color-scheme` from it, so
+`app.css` keeps its dark palette in a media query. The web page has a button
+instead, which has to force dark on a machine set to light, and a media query
+cannot be switched on from script. `tools/bundle.js` rewrites the media
+query's contents under `:root[data-theme="dark"]` rather than have a second
+palette sitting beside the first going stale.
 
 Given files, `selftest-web.js` runs both builds over each one and compares the
 reports field by field. Passing it a folder of real documents is the test worth

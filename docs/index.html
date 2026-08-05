@@ -16,6 +16,9 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="web.css">
+<!-- In <head> on purpose: it applies a stored theme before the first paint,
+     so choosing dark does not mean a flash of light on every load. -->
+<script src="theme.js"></script>
 </head>
 <body>
 
@@ -47,6 +50,13 @@
     </button>
     <span class="tool-grow"></span>
     <span class="tool-count" id="tool-count"></span>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <!-- Stands in for the app's View > Appearance menu. Shows the theme it
+         would switch to, like every other button here names its action. -->
+    <button type="button" class="tool tool-theme" id="t-theme" data-tip="Switch to dark" aria-label="Switch to dark" aria-pressed="false">
+      <svg class="i-moon" viewBox="0 0 15 15" aria-hidden="true"><path d="M12.4 9.3A5.3 5.3 0 0 1 5.7 2.6a5.4 5.4 0 1 0 6.7 6.7z"/></svg>
+      <svg class="i-sun" viewBox="0 0 15 15" aria-hidden="true"><circle cx="7.5" cy="7.5" r="3"/><path d="M7.5 1v1.6M7.5 12.4V14M14 7.5h-1.6M2.6 7.5H1M12.1 2.9l-1.1 1.1M4 11l-1.1 1.1M12.1 12.1L11 11M4 4L2.9 2.9"/></svg>
+    </button>
   </div>
 
   <main id="app">
