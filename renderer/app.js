@@ -80,16 +80,104 @@ function show(which) {
   for (const id of ['idle', 'busy', 'sheet', 'compare']) {
     $(id).classList.toggle('hidden', id !== which);
   }
-  const hasTray = which !== 'idle' && which !== 'busy';
+  // An empty tray is a bar of nothing, so it goes away rather than sitting
+  // there. The comparison screen leaves it empty on purpose.
+  const hasTray = which !== 'idle' && which !== 'busy' && $('tray').childElementCount > 0;
   $('tray').classList.toggle('hidden', !hasTray);
   document.body.classList.toggle('has-tray', hasTray);
   if (which === 'idle') setTitle('MetaPeek');
+  syncChrome(which);
   $('app').scrollTop = 0;
   requestAnimationFrame(() => { $('app').scrollTop = 0; });
 }
 
 function setTitle(text) {
   $('titlebar-name').textContent = text;
+}
+
+// ---------- window chrome ----------
+
+// The toolbar, the location field and the status bar all describe whatever is
+// on the bench, so they are refreshed from one place whenever the screen
+// changes. A control with nothing to act on is disabled rather than left
+// looking live.
+function syncChrome(which) {
+  const r = which === 'sheet' ? state.current : null;
+  const pair = which === 'compare' ? state.compare : [];
+  const path = r && r.file ? r.file.path : null;
+
+  $('t-reveal').disabled = !path;
+  $('t-scrub').disabled = !(r && r.scrub && r.scrub.supported && path);
+  $('t-save').disabled = !(r || pair.length);
+
+  const loc = $('loc');
+  if (path) {
+    const cut = path.lastIndexOf('/') + 1;
+    $('loc-dir').textContent = prettyDir(path.slice(0, cut));
+    $('loc-base').textContent = path.slice(cut);
+    $('loc-field').dataset.tip = `Show “${path.slice(cut)}” in Finder`;
+    loc.classList.remove('hidden');
+  } else {
+    loc.classList.add('hidden');
+  }
+
+  const { all, loud } = tally(r);
+  const count = $('tool-count');
+  count.textContent = all ? `${all} ${plural(all, 'finding', 'findings')}` : '';
+  count.classList.toggle('hot', loud > 0);
+
+  setStatus(statusFor(which, r, pair), loud > 0);
+  const fields = r ? countFields(r) : 0;
+  cell('status-fields', fields ? `${fields} ${plural(fields, 'field', 'fields')}` : '');
+  cell('status-size', r && r.file ? fmtBytes(r.file.size) : '');
+}
+
+// What the file gives away and what does not add up, counted together: both
+// are things the report asks you to look at.
+function tally(r) {
+  if (!r) return { all: 0, loud: 0 };
+  const items = [...(r.leaks || []), ...(r.anomalies || [])];
+  return { all: items.length, loud: items.filter((f) => f.severity === 'high').length };
+}
+
+// The home folder is where nearly every file lives; spelling it out just
+// pushes the part you wanted to read off the end of the field.
+function prettyDir(dir) {
+  const home = /^\/Users\/[^/]+\//;
+  return home.test(dir) ? dir.replace(home, '~/') : dir;
+}
+
+function statusFor(which, r, pair) {
+  if (which === 'busy') return 'Reading…';
+  if (which === 'compare' && pair.length === 2) return 'Comparing two files';
+  if (!r) return 'Ready';
+  const { all, loud } = tally(r);
+  if (loud) return `${loud} ${plural(loud, 'finding', 'findings')} worth a look`;
+  if (all) return `${all} minor ${plural(all, 'finding', 'findings')}`;
+  return 'Nothing revealing found';
+}
+
+function countFields(r) {
+  return (r.groups || []).reduce((n, g) => n + g.rows.length, 0);
+}
+
+function cell(id, text) {
+  const node = $(id);
+  node.textContent = text;
+  node.classList.toggle('hidden', !text);
+}
+
+// `msg` may be a plain string or a hover caption; either way the dot only
+// lights when there is something the file gave away.
+function setStatus(text, warm) {
+  const msg = $('status-msg');
+  msg.textContent = '';
+  if (warm) {
+    const dot = el('span', 'status-dot');
+    msg.appendChild(dot);
+  }
+  msg.appendChild(document.createTextNode(text));
+  msg.title = text;
 }
 
 function toast(message, bad) {
@@ -390,11 +478,20 @@ function glance(r) {
 
   if (!rows.length) return el('div', 'glance-empty');
 
+  // A file can trip several hot rows at once, and setting them all in display
+  // type makes the card shout in three directions. Only the first is given the
+  // size; the rest stay coloured, which is enough to find them.
+  let spentLead = false;
   rows.forEach(([key, value, tone]) => {
     const line = el('div', 'gl');
     line.appendChild(el('span', 'gl-key', key));
     line.appendChild(el('span', 'lead'));
-    line.appendChild(el('span', `gl-val${tone ? ` ${tone}` : ''}`, value));
+    let cls = `gl-val${tone ? ` ${tone}` : ''}`;
+    if (tone === 'hot' && !spentLead) {
+      cls += ' gl-lead';
+      spentLead = true;
+    }
+    line.appendChild(el('span', cls, value));
     wrap.appendChild(line);
   });
   return wrap;
@@ -623,26 +720,34 @@ function trayButton(label, onClick, key) {
   return b;
 }
 
+// Open, compare, clean and save all live on the toolbar now, so the tray is
+// left with the one action that does not: putting the report on the clipboard.
 function renderTray(r) {
   const tray = $('tray');
   tray.textContent = '';
-
-  if (r && r.scrub && r.scrub.supported) {
-    tray.appendChild(trayButton('Clean copy', (e) => doScrub(r, e.currentTarget), true));
-  }
-  tray.appendChild(trayButton('Copy', async () => {
+  tray.appendChild(trayButton('Copy report as Markdown', async () => {
     await navigator.clipboard.writeText(toMarkdown(r));
     toast('Report copied as Markdown.');
-  }));
-  tray.appendChild(trayButton('Open', pickOne));
-  tray.appendChild(trayButton('Compare', pickCompare));
+  }, true));
 }
 
 function renderCompareTray() {
   const tray = $('tray');
   tray.textContent = '';
-  tray.appendChild(trayButton('Open one', pickOne, true));
-  tray.appendChild(trayButton('Compare two others', pickCompare));
+}
+
+// The tray button carries a word and the toolbar button carries a glyph, so
+// only the word is worth replacing while the work runs. Swapping the text on
+// the toolbar button would throw its icon away.
+function markBusy(btn, label) {
+  const wasText = !btn.querySelector('svg');
+  const had = btn.textContent;
+  btn.disabled = true;
+  if (wasText) btn.textContent = label;
+  return () => {
+    btn.disabled = false;
+    if (wasText) btn.textContent = had;
+  };
 }
 
 async function doScrub(r, btn) {
@@ -650,11 +755,9 @@ async function doScrub(r, btn) {
     toast('This file was opened without a location on disk, so it cannot be cleaned.', true);
     return;
   }
-  btn.disabled = true;
-  btn.textContent = 'Cleaning…';
+  const done = markBusy(btn, 'Cleaning…');
   const res = await window.metapeek.scrubFile(r.file.path);
-  btn.disabled = false;
-  btn.textContent = 'Clean copy';
+  done();
   if (res.cancelled) return;
   if (!res.ok) {
     toast(res.error, true);
@@ -907,6 +1010,109 @@ window.addEventListener('drop', async (e) => {
 });
 
 $('browse').addEventListener('click', pickOne);
+
+// ---------- drawn window controls ----------
+
+// main.js opens the window with frame:false, so these three are the only way
+// to minimise, zoom or close it.
+$('w-min').addEventListener('click', () => window.metapeek.windowCmd('minimize'));
+$('w-max').addEventListener('click', () => window.metapeek.windowCmd('maximize'));
+$('w-close').addEventListener('click', () => window.metapeek.windowCmd('close'));
+
+// A frameless title bar loses the system's double-click-to-zoom, which is
+// muscle memory on macOS. Put it back.
+$('titlebar').addEventListener('dblclick', (e) => {
+  if (!e.target.closest('.wctl')) window.metapeek.windowCmd('maximize');
+});
+
+function paintMaxButton(maximized) {
+  const b = $('w-max');
+  b.dataset.tip = maximized ? 'Restore' : 'Zoom';
+  b.setAttribute('aria-label', b.dataset.tip);
+  b.classList.toggle('is-max', !!maximized);
+}
+window.metapeek.onWindowState((s) => paintMaxButton(s.maximized));
+window.metapeek.isMaximized().then(paintMaxButton);
+
+// ---------- toolbar ----------
+
+$('t-open').addEventListener('click', pickOne);
+$('t-compare').addEventListener('click', pickCompare);
+$('t-save').addEventListener('click', () => saveReport('md'));
+$('t-scrub').addEventListener('click', (e) => {
+  if (state.current) doScrub(state.current, e.currentTarget);
+});
+$('t-reveal').addEventListener('click', revealCurrent);
+$('loc-field').addEventListener('click', revealCurrent);
+
+function revealCurrent() {
+  const p = state.current && state.current.file ? state.current.file.path : null;
+  if (p) window.metapeek.reveal(p);
+  else toast('This file was opened without a location on disk.', true);
+}
+
+// ---------- tooltips ----------
+
+// Anything carrying data-tip gets the pale box under the pointer and its
+// caption in the status bar, which is where both belonged in 2001.
+let tipTimer = null;
+let tipOwner = null;
+
+function showTip(node) {
+  const text = node.dataset.tip;
+  if (!text) return;
+  const tip = $('tip');
+  tip.textContent = text;
+  tip.classList.add('on');
+  tip.setAttribute('aria-hidden', 'false');
+
+  // Sit under the control, and stay inside the window rather than running off
+  // whichever edge the control happens to be near.
+  const r = node.getBoundingClientRect();
+  const box = tip.getBoundingClientRect();
+  const pad = 6;
+  let left = r.left + r.width / 2 - box.width / 2;
+  left = Math.max(pad, Math.min(left, window.innerWidth - box.width - pad));
+  let top = r.bottom + 6;
+  if (top + box.height > window.innerHeight - pad) top = r.top - box.height - 6;
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipOwner = null;
+  const tip = $('tip');
+  tip.classList.remove('on');
+  tip.setAttribute('aria-hidden', 'true');
+  restoreStatus();
+}
+
+function restoreStatus() {
+  const which = ['sheet', 'compare', 'busy'].find((id) => !$(id).classList.contains('hidden'));
+  const r = which === 'sheet' ? state.current : null;
+  setStatus(statusFor(which || 'idle', r, state.compare), tally(r).loud > 0);
+}
+
+document.addEventListener('mouseover', (e) => {
+  const node = e.target.closest('[data-tip]');
+  if (!node || node === tipOwner) return;
+  if (node.disabled) { hideTip(); return; }
+  hideTip();
+  tipOwner = node;
+  // The status bar answers immediately; the floating box waits, so sweeping
+  // across the toolbar does not strobe.
+  setStatus(node.dataset.tip, false);
+  tipTimer = setTimeout(() => showTip(node), 450);
+});
+
+document.addEventListener('mouseout', (e) => {
+  const node = e.target.closest('[data-tip]');
+  if (node && node === tipOwner && !node.contains(e.relatedTarget)) hideTip();
+});
+
+window.addEventListener('blur', hideTip);
+document.addEventListener('mousedown', hideTip);
 
 window.metapeek.onMenu((action) => {
   if (action === 'open') pickOne();

@@ -8,46 +8,102 @@
 </head>
 <body>
 
-<!-- Always visible: what is on the bench right now. Doubles as the drag handle. -->
-<header class="titlebar">
-  <span class="titlebar-name" id="titlebar-name">MetaPeek</span>
-</header>
+<!-- The whole frame is drawn here: main.js opens the window with frame:false,
+     so the title bar, its three controls and the outer edge are all ours. -->
+<div class="win" id="win">
 
-<main id="app">
-  <!-- Idle -->
-  <section class="screen idle" id="idle">
-    <div class="frame" aria-hidden="true"></div>
-    <div class="strip strip-blank" aria-hidden="true">
-      <span class="tick"></span><span class="tick"></span><span class="tick"></span>
-      <span class="tick"></span><span class="tick"></span>
-    </div>
-    <h1 class="wordmark">MetaPeek</h1>
-    <p class="idle-line">Drop a document here.</p>
-    <button class="btn btn-key" id="browse">Choose a file</button>
-    <p class="idle-fine">Word, Excel, PowerPoint, OpenDocument, PDF, RTF and photos.
-      Nothing leaves this Mac and your file is never changed.</p>
-  </section>
+  <header class="titlebar" id="titlebar">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="titlebar-name" id="titlebar-name">MetaPeek</span>
+    <span class="wctl">
+      <button type="button" class="wbtn" id="w-min" data-tip="Minimise" aria-label="Minimise">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 6h6"/></svg>
+      </button>
+      <button type="button" class="wbtn" id="w-max" data-tip="Zoom" aria-label="Zoom">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/></svg>
+      </button>
+      <button type="button" class="wbtn wbtn-x" id="w-close" data-tip="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5"/></svg>
+      </button>
+    </span>
+  </header>
 
-  <!-- Reading -->
-  <section class="screen busy hidden" id="busy">
-    <p class="kicker">Reading</p>
-    <p class="busy-name" id="busy-name">file</p>
-    <div class="scanline"></div>
-    <p class="busy-status" id="busy-status"></p>
-  </section>
+  <!-- Every button here calls something. Nothing on this bar is decoration. -->
+  <div class="tools" id="tools">
+    <button type="button" class="tool" id="t-open" data-tip="Open a file…">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/></svg>
+    </button>
+    <button type="button" class="tool" id="t-compare" data-tip="Compare two files…">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><rect x="1.6" y="2.6" width="5.4" height="9.8" rx="1"/><rect x="8" y="2.6" width="5.4" height="9.8" rx="1"/></svg>
+    </button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button type="button" class="tool" id="t-reveal" data-tip="Show this file in Finder">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M12.4 8.6v3.8H2.6V2.6h3.8"/><path d="M9 2.2h3.8V6M12.4 2.6L7.2 7.8"/></svg>
+    </button>
+    <button type="button" class="tool" id="t-scrub" data-tip="Save a scrubbed copy">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M7.5 1.8l4.7 1.9v3.6c0 2.6-1.9 4.4-4.7 5.4C4.7 11.7 2.8 9.9 2.8 7.3V3.7z"/><path d="M5.4 7.3l1.6 1.6 3-3.2"/></svg>
+    </button>
+    <button type="button" class="tool" id="t-save" data-tip="Save the report…">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><rect x="2.2" y="2.2" width="10.6" height="10.6" rx="1.2"/><path d="M4.8 2.2v4h4.4v-4M4.8 12.8V9h4.4v3.8"/></svg>
+    </button>
+    <span class="tool-grow"></span>
+    <span class="tool-count" id="tool-count"></span>
+  </div>
 
-  <!-- Result -->
-  <section class="screen sheet hidden" id="sheet"></section>
+  <!-- Where the file lives. Click to show it in Finder. -->
+  <div class="loc hidden" id="loc">
+    <em>File</em>
+    <button type="button" class="loc-field" id="loc-field" data-tip="Show in Finder">
+      <span class="loc-dir" id="loc-dir"></span><span class="loc-base" id="loc-base"></span>
+    </button>
+  </div>
 
-  <!-- Two files -->
-  <section class="screen sheet hidden" id="compare"></section>
-</main>
+  <main id="app">
+    <!-- Idle -->
+    <section class="screen idle" id="idle">
+      <div class="frame" aria-hidden="true"></div>
+      <div class="strip strip-blank" aria-hidden="true">
+        <span class="tick"></span><span class="tick"></span><span class="tick"></span>
+        <span class="tick"></span><span class="tick"></span>
+      </div>
+      <h1 class="wordmark">MetaPeek</h1>
+      <p class="idle-line">Drop a document here.</p>
+      <button class="btn btn-key" id="browse">Choose a file</button>
+      <p class="idle-fine">Word, Excel, PowerPoint, OpenDocument, PDF, RTF and photos.
+        Nothing leaves this Mac and your file is never changed.</p>
+    </section>
 
-<footer class="tray hidden" id="tray"></footer>
+    <!-- Reading -->
+    <section class="screen busy hidden" id="busy">
+      <p class="kicker">Reading</p>
+      <p class="busy-name" id="busy-name">file</p>
+      <div class="scanline"></div>
+      <p class="busy-status" id="busy-status"></p>
+    </section>
+
+    <!-- Result -->
+    <section class="screen sheet hidden" id="sheet"></section>
+
+    <!-- Two files -->
+    <section class="screen sheet hidden" id="compare"></section>
+  </main>
+
+  <footer class="tray hidden" id="tray"></footer>
+
+  <!-- Reads out what the toolbar is pointing at, and what the file amounts to. -->
+  <div class="status" id="status">
+    <div class="status-msg" id="status-msg">Ready</div>
+    <div class="status-cell hidden" id="status-fields"></div>
+    <div class="status-cell status-last hidden" id="status-size"></div>
+  </div>
+
+</div>
 
 <div class="veil" id="veil" aria-hidden="true">
   <p class="veil-hint" id="veil-hint">One file</p>
 </div>
+
+<div class="tip" id="tip" role="tooltip" aria-hidden="true"></div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

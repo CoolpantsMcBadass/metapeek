@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('metapeek', {
   scrubFile: (p) => ipcRenderer.invoke('scrub-file', p),
   reveal: (p) => ipcRenderer.invoke('reveal', p),
   saveText: (text, defaultName) => ipcRenderer.invoke('save-text', { text, defaultName }),
+  // The window frame is drawn by the page; these replace the system buttons.
+  windowCmd: (action) => ipcRenderer.send('window-cmd', action),
+  isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  onWindowState: (fn) => ipcRenderer.on('window-state', (_e, s) => fn(s)),
   onMenu: (fn) => ipcRenderer.on('menu', (_e, action) => fn(action)),
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
   onOpenPair: (fn) => ipcRenderer.on('open-pair', (_e, pair) => fn(pair)),

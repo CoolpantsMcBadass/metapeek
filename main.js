@@ -81,10 +81,15 @@ function createWindow() {
     height: 680,
     minWidth: 360,
     minHeight: 420,
-    titleBarStyle: 'hiddenInset',
-    // Matches the title bar in the stylesheet, so the window does not flash
-    // the wrong colour before the page paints.
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1d1e' : '#e6e7e1',
+    // The whole frame is drawn by the page: the title bar, its controls and
+    // the outer rounded edge are part of the design rather than the system's.
+    // That means the three window buttons are ours to wire up, below.
+    frame: false,
+    // The page draws a rounded panel with its own offset shadow, so the strip
+    // outside it has to be genuinely transparent: anything opaque there reads
+    // as a pale border around the window's black outline.
+    transparent: true,
+    backgroundColor: '#00000000',
     // Only when running from source. A packaged app carries its icon in the
     // bundle, and build/ is the packager's resource folder rather than
     // something that ships inside it.
@@ -120,6 +125,18 @@ function createWindow() {
   win.webContents.on('render-process-gone', (_e, details) => {
     console.error('[renderer gone]', details.reason);
   });
+
+  // The page draws the maximise button, so it has to be told when the window
+  // changes state by any other route: a double-clicked title bar, the green
+  // zoom gesture, or the Window menu.
+  const sendState = () => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('window-state', { maximized: win.isMaximized() || win.isFullScreen() });
+    }
+  };
+  for (const ev of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+    win.on(ev, sendState);
+  }
 
   // Nothing in this app should ever open a browser or navigate away.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -262,6 +279,21 @@ async function readAndAnalyze(filePath) {
     fs: { birthtime: stat.birthtime, mtime: stat.mtime, size: stat.size },
   });
 }
+
+// The frame is drawn by the page, so these three do what the system's own
+// buttons used to. Anything unrecognised is ignored rather than trusted.
+ipcMain.on('window-cmd', (e, action) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w || w.isDestroyed()) return;
+  if (action === 'minimize') w.minimize();
+  else if (action === 'maximize') (w.isMaximized() ? w.unmaximize() : w.maximize());
+  else if (action === 'close') w.close();
+});
+
+ipcMain.handle('window-is-maximized', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  return !!w && !w.isDestroyed() && (w.isMaximized() || w.isFullScreen());
+});
 
 ipcMain.handle('analyze-path', async (_e, filePath) => {
   try {
