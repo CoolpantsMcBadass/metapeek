@@ -8,6 +8,8 @@ const zip = require('../lib/zip');
 const { analyze } = require('../lib/analyze');
 const { parseTiff } = require('../lib/image');
 const { scrub } = require('../lib/scrub');
+const cfb = require('./fixtures/cfb');
+const pdf = require('../lib/pdf');
 
 let passed = 0;
 let failed = 0;
@@ -778,6 +780,337 @@ check('refuses to write a cleaned copy it cannot rebuild in full', () => {
     assert(out.reason.includes(name), `the reason names the missing part: ${out.reason}`);
     assert(!out.data, 'no file is offered');
   }
+});
+
+console.log('\nPDF');
+
+// A PDF is assembled by hand here rather than through a builder, because the
+// shape of the file is what most of these are about: where the %%EOF markers
+// sit, whether the page objects are compressed, what a string contains.
+const pdfFile = (parts) => Buffer.concat(parts.map((p) => (Buffer.isBuffer(p) ? p : Buffer.from(p, 'latin1'))));
+const deflate = (s) => require('zlib').deflateSync(Buffer.from(s, 'latin1'));
+
+check('reads the document information block', () => {
+  const r = analyze(pdfFile([
+    '%PDF-1.7\n',
+    '1 0 obj<</Type/Catalog>>endobj\n',
+    '2 0 obj<</Title (Q3 Restructuring) /Author (Ada Lovelace) /Subject (Redundancies)',
+    ' /Creator (Microsoft Word) /Producer (Acrobat Distiller 23.0)',
+    " /CreationDate (D:20240105090000-05'00') /ModDate (D:20240211163000Z)>>endobj\n",
+    '3 0 obj<</Type/Page>>endobj\n',
+    'trailer<</Info 2 0 R /Root 1 0 R>>\nstartxref\n9\n%%EOF\n',
+  ]), { name: 'report.pdf' });
+
+  assert.deepStrictEqual(r.errors, [], `parsed cleanly: ${r.errors.join('; ')}`);
+  assert(r.people.some((p) => p.name === 'Ada Lovelace'), `author read: ${JSON.stringify(r.people)}`);
+  assert.strictEqual(r.producer, 'Acrobat Distiller 23.0', 'producer read');
+  assert.strictEqual(r.stats.pages, 1, `page count, got ${r.stats.pages}`);
+  const at = (label) => (r.times.find((t) => t.label === label) || {}).date;
+  assert(at('Created').startsWith('2024-01-05T14:00'), `created, with the offset applied: ${at('Created')}`);
+  assert(at('Last modified').startsWith('2024-02-11T16:30'), `modified: ${at('Last modified')}`);
+  const group = r.groups.find((g) => /Document information/i.test(g.title));
+  assert(group.rows.some((row) => row.label === 'Title' && row.value === 'Q3 Restructuring'), 'title read');
+});
+
+// The revision count carries a high-severity finding telling the reader that
+// deleted text may still be recoverable, so a false one is expensive. Only
+// the markers that end a save count: a PDF carrying another PDF brings its
+// own, and used to be reported as a second save of this document.
+check('counts saves without being fooled by an attached file', () => {
+  const written_once = analyze(pdfFile([
+    '%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Info 2 0 R>>\nstartxref\n9\n%%EOF\n',
+  ]), { name: 'once.pdf' });
+  assert.strictEqual(written_once.effort.appendedSaves, 0, 'a file written once has no appended saves');
+  assert(!written_once.leaks.some((l) => /saved/i.test(l.title)), 'and raises no warning about earlier versions');
+
+  const withAttachment = analyze(pdfFile([
+    '%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\n',
+    '5 0 obj<</Type/EmbeddedFile>>stream\n',
+    '%PDF-1.4 an entire other document startxref 9 %%EOF\n',
+    'endstream endobj\ntrailer<</Info 2 0 R>>\nstartxref\n9\n%%EOF\n',
+  ]), { name: 'attached.pdf' });
+  assert.strictEqual(withAttachment.effort.appendedSaves, 0,
+    `the attachment's own marker is not a save, got ${withAttachment.effort.appendedSaves}`);
+  assert(withAttachment.leaks.some((l) => /attached inside/i.test(l.title)), 'but the attachment itself is reported');
+
+  const edited = analyze(pdfFile([
+    '%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Info 2 0 R>>\nstartxref\n9\n%%EOF\n',
+    '3 0 obj<</X 1>>endobj\ntrailer<</Prev 9>>\nstartxref\n120\n%%EOF\n',
+  ]), { name: 'edited.pdf' });
+  assert.strictEqual(edited.effort.appendedSaves, 1, `a genuine second save is counted, got ${edited.effort.appendedSaves}`);
+  assert(edited.leaks.some((l) => /saved 1 time on top/i.test(l.title)), 'and is warned about');
+});
+
+// From PDF 1.5 the page objects are usually packed into a compressed object
+// stream, so scanning the file as text finds none of them. Every modern PDF
+// reported no page count at all.
+check('counts pages that live in a compressed object stream', () => {
+  const flat = analyze(pdfFile([
+    '%PDF-1.4\n3 0 obj<</Type/Page>>endobj\n4 0 obj<</Type/Page>>endobj\n',
+    '2 0 obj<</Type/Pages/Count 2>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+  ]), { name: 'flat.pdf' });
+  assert.strictEqual(flat.stats.pages, 2, `uncompressed pages, got ${flat.stats.pages}`);
+
+  const compressed = analyze(pdfFile([
+    '%PDF-1.5\n6 0 obj<</Type/ObjStm/N 3>>stream\n',
+    deflate('<</Type/Page/Parent 2 0 R>> <</Type/Page>> <</Type/Pages/Count 2>>'),
+    '\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+  ]), { name: 'modern.pdf' });
+  assert.strictEqual(compressed.stats.pages, 2, `pages inside an object stream, got ${compressed.stats.pages}`);
+});
+
+// Two malformed shapes that used to end the parse rather than be shrugged off.
+check('an awkward PDF string does not cost the rest of the file', () => {
+  const brackets = pdf.extractDict('<< /Title (Notes (draft) >> v2) /Author (Ada Lovelace) >>');
+  assert.strictEqual(brackets.Author, 'Ada Lovelace',
+    `a bracket and a >> inside a string do not end the dictionary: ${JSON.stringify(brackets)}`);
+
+  const odd = pdf.extractDict('<< /Author (\xfe\xff\x00A\x00B\x00) >>');
+  assert.strictEqual(odd.Author, 'AB', `an odd-length UTF-16 string is read, not thrown: ${JSON.stringify(odd)}`);
+
+  const r = analyze(pdfFile([
+    '%PDF-1.7\n2 0 obj<</Author (\xfe\xff\x00A\x00d\x00a\x00) /Title (a (b) c)>>endobj\n',
+    'trailer<</Info 2 0 R>>\n%%EOF\n',
+  ]), { name: 'odd.pdf' });
+  assert.deepStrictEqual(r.errors, [], `the whole file still parses: ${r.errors.join('; ')}`);
+});
+
+check('finds the edit history and the people who commented', () => {
+  const r = analyze(pdfFile([
+    '%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\n',
+    '4 0 obj<</Subtype/Text /Contents (needs work) /T (Grace Hopper)>>endobj\n',
+    '5 0 obj<</Subtype/Highlight /T (Alan Turing)>>endobj\n',
+    '<?xpacket begin="" ?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="r" xmlns:xmp="x" xmlns:xmpMM="m" xmlns:stEvt="s" xmlns:pdf="p">',
+    '<rdf:Description><pdf:Producer>Acrobat 23.0</pdf:Producer>',
+    '<xmpMM:DocumentID>uuid:1234-5678</xmpMM:DocumentID>',
+    '<xmp:CreateDate>2024-01-05T09:00:00Z</xmp:CreateDate>',
+    '<xmpMM:History><rdf:Seq>',
+    '<rdf:li><stEvt:action>created</stEvt:action><stEvt:when>2024-01-05T09:00:00Z</stEvt:when><stEvt:softwareAgent>Word</stEvt:softwareAgent></rdf:li>',
+    '<rdf:li><stEvt:action>saved</stEvt:action><stEvt:when>2024-02-11T16:30:00Z</stEvt:when><stEvt:softwareAgent>Acrobat</stEvt:softwareAgent></rdf:li>',
+    '</rdf:Seq></xmpMM:History></rdf:Description></rdf:RDF></x:xmpmeta>\n',
+    'trailer<</Root 1 0 R>>\n%%EOF\n',
+  ]), { name: 'reviewed.pdf' });
+
+  assert(r.people.some((p) => p.name === 'Grace Hopper'), `annotation authors found: ${JSON.stringify(r.people)}`);
+  assert(r.people.some((p) => p.name === 'Alan Turing'), 'both annotation authors found');
+  assert(r.leaks.some((l) => /Comments and markup are still/i.test(l.title)), 'the annotations are flagged');
+  assert(r.leaks.some((l) => /own edit history/i.test(l.title)), 'the XMP history is flagged');
+  const group = r.groups.find((g) => /XMP metadata/i.test(g.title));
+  assert(group.rows.some((row) => row.label === 'Document ID' && /1234-5678/.test(row.value)), 'the document ID is shown');
+  assert(!r.scrub.supported, 'and MetaPeek still declines to rewrite a PDF');
+});
+
+console.log('\nRTF');
+
+const rtfFile = (s) => analyze(Buffer.from(s, 'latin1'), { name: 'letter.rtf' });
+
+check('reads the RTF info group', () => {
+  const r = rtfFile('{\\rtf1\\ansi{\\info{\\title Q3 Report}{\\author Ada Lovelace}{\\operator Charles Babbage}'
+    + '{\\company Analytical Engines Ltd}{\\keywords confidential}'
+    + '\\creatim\\yr2024\\mo1\\dy5\\hr9\\min0\\revtim\\yr2024\\mo2\\dy11\\hr16\\min30'
+    + '\\edmins187\\nofwords2400\\nofpages12\\vern4}'
+    + '{\\*\\generator Microsoft Word 16.0}Body text here.}');
+
+  assert(/Rich Text/.test(r.format), `format was ${r.format}`);
+  assert(r.people.some((p) => p.name === 'Ada Lovelace' && p.roles.includes('Created by')), 'author read');
+  assert(r.people.some((p) => p.name === 'Charles Babbage' && p.roles.includes('Last saved by')), 'operator read');
+  assert.deepStrictEqual(r.orgs.map((o) => o.name), ['Analytical Engines Ltd'], 'company read');
+  assert.strictEqual(r.effort.minutes, 187, `editing clock, got ${r.effort.minutes}`);
+  assert.strictEqual(r.stats.words, 2400, 'word count read');
+  assert.strictEqual(r.producer, 'Microsoft Word 16.0', 'generator read');
+  const at = (label) => (r.times.find((t) => t.label === label) || {}).date;
+  assert(at('Created').startsWith('2024-01-05T09:00'), `created ${at('Created')}`);
+  assert(at('Last modified').startsWith('2024-02-11T16:30'), `modified ${at('Last modified')}`);
+});
+
+// A brace inside a value is written escaped. The field pattern stopped at it
+// and threw the whole value away, so a name like this vanished from the report.
+check('an RTF name containing braces is still read', () => {
+  const r = rtfFile('{\\rtf1{\\info{\\author Smith \\{Jr\\}}{\\operator Ren\\\'e9 Descartes}}}');
+  const names = r.people.map((p) => p.name);
+  assert(names.includes('Smith {Jr}'), `escaped braces survive: ${JSON.stringify(names)}`);
+  assert(names.includes('René Descartes'), `a code-page escape is decoded: ${JSON.stringify(names)}`);
+});
+
+check('an RTF file with no info group says nothing rather than guessing', () => {
+  const r = rtfFile('{\\rtf1\\ansi Just the body, no metadata at all.}');
+  assert.deepStrictEqual(r.errors, [], 'it parses');
+  assert.strictEqual(r.people.length, 0, 'and invents nobody');
+  assert(!r.scrub.supported, 'RTF is not rewritten');
+});
+
+console.log('\nPowerPoint');
+
+check('finds speaker notes and hidden slides in a deck', () => {
+  const r = analyze(zip.write([
+    { name: '[Content_Types].xml', data: Buffer.from('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>') },
+    { name: 'docProps/core.xml', data: Buffer.from(CORE({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z' })) },
+    { name: 'docProps/app.xml', data: Buffer.from(APP({ totalTime: 60, words: 0 })) },
+    { name: 'ppt/presentation.xml', data: Buffer.from('<p:presentation xmlns:p="p"><p:sldSz cx="12192000" cy="6858000"/></p:presentation>') },
+    { name: 'ppt/slides/slide1.xml', data: Buffer.from('<p:sld xmlns:p="p"><p:cSld/></p:sld>') },
+    { name: 'ppt/slides/slide2.xml', data: Buffer.from('<p:sld xmlns:p="p" show="0"><p:cSld/></p:sld>') },
+    { name: 'ppt/slides/slide3.xml', data: Buffer.from('<p:sld xmlns:p="p"><p:cSld/></p:sld>') },
+    { name: 'ppt/notesSlides/notesSlide1.xml', data: Buffer.from('<p:notes xmlns:p="p"><a:t>Do not mention the layoffs until Q4</a:t></p:notes>') },
+  ]), { name: 'deck.pptx' });
+
+  assert(/PowerPoint/.test(r.format), `format was ${r.format}`);
+  assert.strictEqual(r.stats.slides, 3, `slide count, got ${r.stats.slides}`);
+  const group = r.groups.find((g) => /Presentation/i.test(g.title));
+  const rows = Object.fromEntries(group.rows.map((row) => [row.label, row.value]));
+  assert.strictEqual(rows['Slides with speaker notes'], 1, `notes counted: ${JSON.stringify(rows)}`);
+  assert.strictEqual(rows['Hidden slides'], 1, 'the hidden slide is counted');
+  assert.strictEqual(rows['Slide size'], '13.33 × 7.5 in', `slide size, got ${rows['Slide size']}`);
+
+  const notes = r.leaks.find((l) => /speaker notes/i.test(l.title));
+  assert(notes && notes.severity === 'medium', 'speaker notes are flagged');
+  assert(/layoffs/.test(notes.detail), 'and quoted, so the reader knows what is in them');
+  assert(r.leaks.some((l) => /hidden slide/i.test(l.title)), 'the hidden slide is flagged');
+});
+
+console.log('\nLegacy Office');
+
+// A .doc/.xls is a small filesystem with the metadata in two property-set
+// streams. Nothing in this format family had a test, which is the reason
+// this section exists: 400-odd lines of binary parsing, all of it running
+// against real files nobody could check.
+const SI = `\u0005SummaryInformation`;
+const DSI = `\u0005DocumentSummaryInformation`;
+
+const summaryProps = (opts) => cfb.encodeSection(new Map([
+  [1, { type: 2, value: 1252 }],                                              // codepage
+  [2, { type: 30, value: opts.title || 'Q3 Restructuring' }],
+  [4, { type: 30, value: opts.creator }],                                     // Author
+  [7, { type: 30, value: opts.template || 'Normal.dot' }],
+  [8, { type: 30, value: opts.lastBy }],                                      // LastAuthor
+  [9, { type: 30, value: String(opts.revision || 12) }],
+  [10, { type: 64, value: cfb.duration(opts.totalTime) }],                    // editing clock
+  [11, { type: 64, value: cfb.filetime(new Date('2024-02-12T09:00:00Z')) }],  // LastPrinted
+  [12, { type: 64, value: cfb.filetime(new Date(opts.created)) }],
+  [13, { type: 64, value: cfb.filetime(new Date(opts.modified)) }],
+  [14, { type: 3, value: 12 }],                                               // PageCount
+  [15, { type: 3, value: opts.words }],
+  [18, { type: 30, value: 'Microsoft Word 9.0' }],                            // Application
+]));
+
+const docSummaryProps = (opts) => cfb.encodeSection(new Map([
+  [1, { type: 2, value: 1252 }],
+  [14, { type: 30, value: opts.manager || 'Grace Hopper' }],
+  [15, { type: 30, value: opts.company || 'Analytical Engines Ltd' }],
+]));
+
+function buildDoc(opts) {
+  const streams = [
+    { name: SI, data: cfb.propertySet([{ fmtid: cfb.FMTID_SUMMARY, body: summaryProps(opts) }]) },
+    { name: DSI, data: cfb.propertySet([{ fmtid: cfb.FMTID_DOCSUMMARY, body: docSummaryProps(opts) }]) },
+    { name: 'WordDocument', data: Buffer.from(opts.body || 'body text', 'latin1') },
+  ];
+  if (opts.extra) streams.push(...opts.extra);
+  return cfb.build(streams);
+}
+
+check('reads the properties out of a Word 97 file', () => {
+  const r = analyze(buildDoc({
+    creator: 'Ada Lovelace', lastBy: 'Charles Babbage', revision: 12, totalTime: 187, words: 2400,
+    created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z',
+    template: 'C:\\Users\\ada\\Templates\\house-style.dot',
+  }), { name: 'report.doc' });
+
+  assert.deepStrictEqual(r.errors, [], `parsed cleanly: ${r.errors.join('; ')}`);
+  assert(/Word 97-2003/.test(r.format), `format was ${r.format}`);
+  assert(r.people.some((p) => p.name === 'Ada Lovelace' && p.roles.includes('Created by')), 'author read');
+  assert(r.people.some((p) => p.name === 'Charles Babbage' && p.roles.includes('Last saved by')), 'last author read');
+  assert(r.people.some((p) => p.name === 'Grace Hopper'), 'manager read');
+  assert.deepStrictEqual(r.orgs.map((o) => o.name), ['Analytical Engines Ltd'], 'company read');
+  assert.strictEqual(r.effort.minutes, 187, `editing clock, got ${r.effort.minutes}`);
+  assert.strictEqual(r.effort.revisions, 12, `save count, got ${r.effort.revisions}`);
+  assert.strictEqual(r.stats.words, 2400, 'word count read');
+  assert.strictEqual(r.producer, 'Microsoft Word 9.0', 'application read');
+
+  const at = (label) => (r.times.find((t) => t.label === label) || {}).date;
+  assert(at('Created').startsWith('2024-01-05'), `created ${at('Created')}`);
+  assert(at('Last modified').startsWith('2024-02-11'), `modified ${at('Last modified')}`);
+  assert(at('Last printed').startsWith('2024-02-12'), `printed ${at('Last printed')}`);
+  assert(r.paths.some((p) => /house-style\.dot/.test(p.value)), 'the template path is recorded');
+});
+
+check('finds the macros and the places a legacy file was saved', () => {
+  const r = analyze(buildDoc({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 30, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
+    extra: [
+      { name: '1Table', data: Buffer.from('\\\\FILESRV01\\Legal\\contract.doc and C:\\Users\\jsmith\\Desktop\\notes.doc', 'latin1') },
+      { name: '_VBA_PROJECT_CUR', data: Buffer.alloc(100) },
+    ],
+  }), { name: 'macro.doc' });
+
+  assert(r.leaks.some((l) => /contains macros/i.test(l.title)), 'the macro project is found');
+  assert(r.leaks.some((l) => /remembers where it has been saved/i.test(l.title)), 'the save history is flagged');
+  assert(r.paths.some((p) => p.value.startsWith('\\\\FILESRV01')), 'the network share is recorded');
+  assert(r.people.some((p) => p.name === 'jsmith'), 'the account name inside the path is found');
+});
+
+check('reads user-defined properties named through a dictionary', () => {
+  // Section 2 of DocumentSummaryInformation names its properties in a
+  // dictionary rather than by a fixed ID, which is how a document management
+  // system attaches a matter number or a client to a file.
+  const names = new Map([[2, 'Matter number'], [3, 'Client email']]);
+  const section = cfb.encodeRawSection([
+    [0, cfb.encodeDictionary(names)],
+    [2, cfb.encodeValue({ type: 30, value: 'MATTER-4471' })],
+    [3, cfb.encodeValue({ type: 30, value: 'ada.lovelace@engines.example' })],
+  ]);
+  const r = analyze(cfb.build([{
+    name: DSI,
+    data: cfb.propertySet([
+      { fmtid: cfb.FMTID_DOCSUMMARY, body: docSummaryProps({}) },
+      { fmtid: Buffer.alloc(16), body: section },
+    ]),
+  }]), { name: 'matter.doc' });
+
+  const group = r.groups.find((g) => /Custom properties/i.test(g.title));
+  assert(group, 'the custom properties are reported');
+  const pairs = Object.fromEntries(group.rows.map((row) => [row.label, row.value]));
+  assert.strictEqual(pairs['Matter number'], 'MATTER-4471', `got ${JSON.stringify(pairs)}`);
+  assert(r.emails.some((e) => e.address === 'ada.lovelace@engines.example'), 'the address is picked up');
+});
+
+check('reads legacy properties written as UTF-16', () => {
+  const wide = cfb.encodeSection(new Map([
+    [1, { type: 2, value: 1200 }],
+    [4, { type: 31, value: 'Ada Lovelace' }],
+    [18, { type: 31, value: 'Microsoft Excel' }],
+  ]));
+  const r = analyze(cfb.build([{ name: SI, data: cfb.propertySet([{ fmtid: cfb.FMTID_SUMMARY, body: wide }]) }]),
+    { name: 'wide.xls' });
+  assert(r.people.some((p) => p.name === 'Ada Lovelace'), `got ${JSON.stringify(r.people)}`);
+  assert.strictEqual(r.producer, 'Microsoft Excel', 'the application name is read');
+});
+
+// A file this tool cannot open has to say so. An empty report reads as "there
+// is nothing in this file", which is the opposite of what happened.
+check('says so when a compound file cannot be read', () => {
+  const good = buildDoc({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 30, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
+  });
+  const cases = {
+    'truncated part way through': good.subarray(0, 900),
+    'signature then rubbish': Buffer.concat([good.subarray(0, 8), Buffer.alloc(2000, 0x41)]),
+    'an impossible sector size': (() => { const b = Buffer.from(good); b.writeUInt16LE(31, 30); return b; })(),
+    'a directory pointing past the end': (() => { const b = Buffer.from(good); b.writeUInt32LE(0xfffffff0, 48); return b; })(),
+  };
+  for (const [label, buf] of Object.entries(cases)) {
+    const r = analyze(buf, { name: 'broken.doc' });
+    assert(r.errors.length, `${label}: said nothing about failing to read it`);
+    assert.strictEqual(r.people.length, 0, `${label}: invented a person`);
+  }
+
+  // A chain that points at itself must not spin.
+  const looped = Buffer.from(good);
+  looped.writeUInt32LE(0, 512 * (1 + looped.readUInt32LE(76)));
+  const started = Date.now();
+  analyze(looped, { name: 'looped.doc' });
+  assert(Date.now() - started < 2000, 'a self-referencing sector chain terminates');
 });
 
 console.log('\nSlow and evicted files');
