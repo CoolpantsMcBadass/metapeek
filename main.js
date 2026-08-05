@@ -9,7 +9,13 @@ const { analyze } = require('./lib/analyze');
 const { scrub, scrubbedName } = require('./lib/scrub');
 const { readResilient, describeReadError } = require('./lib/readfile');
 
-const MAX_BYTES = 512 * 1024 * 1024;
+// Several parsers read the whole file into one latin1 string, and V8 refuses
+// to build a string longer than 2**29-24 bytes. The ceiling has to sit under
+// that rather than on the round number just above it: a file in the sliver
+// between the two got past this check and then failed with V8's own message,
+// "Cannot create a string longer than 0x1fffffe8 characters", instead of the
+// one written for the person holding the file.
+const MAX_BYTES = 500 * 1024 * 1024;
 const DEV_ICON = path.join(__dirname, 'build', 'icon.png');
 let win = null;
 

@@ -83,6 +83,35 @@ function buildDocx(opts) {
   return zip.write(parts);
 }
 
+// An OpenDocument file. The mimetype entry has to be stored uncompressed and
+// come first, which is what `store` is for.
+function buildOdt(opts) {
+  return zip.write([
+    { name: 'mimetype', data: Buffer.from('application/vnd.oasis.opendocument.text'), store: true },
+    { name: 'meta.xml', data: Buffer.from(opts.meta) },
+    { name: 'content.xml', data: Buffer.from(opts.content || '<office:document-content xmlns:office="o"><office:body/></office:document-content>') },
+  ]);
+}
+
+const ODT_META = (opts) => `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<office:meta>
+<meta:initial-creator>${opts.creator}</meta:initial-creator>
+<dc:creator>${opts.lastBy}</dc:creator>
+<meta:creation-date>${opts.created}</meta:creation-date>
+<dc:date>${opts.modified}</dc:date>
+<meta:print-date>${opts.printed || opts.modified}</meta:print-date>
+<meta:printed-by>${opts.creator}</meta:printed-by>
+<dc:title>${opts.title || ''}</dc:title>
+<dc:subject>${opts.subject || ''}</dc:subject>
+<dc:description>${opts.description || ''}</dc:description>
+<meta:keyword>${opts.keyword || 'confidential'}</meta:keyword>
+<meta:editing-duration>PT2H14M</meta:editing-duration>
+<meta:editing-cycles>9</meta:editing-cycles>
+<meta:generator>LibreOffice/7.5.4</meta:generator>
+</office:meta>
+</office:document-meta>`;
+
 // The workbook equivalent of buildDocx. xl/workbook.xml is where the sheet
 // list, the hidden sheets and the defined names all live.
 function buildXlsx(opts) {
@@ -629,6 +658,100 @@ check('refuses formats it cannot rewrite safely', () => {
   assert(out.reason, 'gives a reason');
 });
 
+// The colour profile is not metadata about a person, it is instructions for
+// drawing the pixels. Stripping the ICC block reinterprets a wide-gamut photo
+// as sRGB, and stripping the Adobe marker leaves a CMYK file to be decoded
+// inverted. Neither was mentioned in what the button claimed to do.
+check('leaves the colour profile alone while removing the metadata', () => {
+  const seg = (marker, body) => {
+    const len = Buffer.alloc(2);
+    len.writeUInt16BE(body.length + 2);
+    return Buffer.concat([Buffer.from([0xff, marker]), len, body]);
+  };
+  const jpeg = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    seg(0xe0, Buffer.from('JFIF\0\x01\x02\0\0\x01\0\x01\0\0', 'latin1')),      // APP0, structural
+    seg(0xe2, Buffer.from(`ICC_PROFILE\0\x01\x01${'p'.repeat(60)}`, 'latin1')), // APP2, colour
+    seg(0xe2, Buffer.from(`FPXR\0${'q'.repeat(40)}`, 'latin1')),                // APP2, not colour
+    seg(0xee, Buffer.from('Adobe\0\x64\0\0\0\0\x02', 'latin1')),                // APP14, colour
+    seg(0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.alloc(80)])),
+    seg(0xed, Buffer.from('Photoshop 3.0\0 IPTC here', 'latin1')),
+    seg(0xfe, Buffer.from('a plain comment', 'latin1')),
+    Buffer.from([0xff, 0xda, 0x00, 0x08, 1, 1, 0, 0, 0x3f, 0x00]),
+    Buffer.from([0x11, 0x22, 0x33]),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+  const out = scrub(jpeg);
+  assert(out.ok, 'the jpeg scrubs');
+  const has = (s) => out.data.indexOf(Buffer.from(s, 'latin1')) !== -1;
+  assert(has('ICC_PROFILE'), 'the colour profile survives');
+  assert(has('Adobe'), 'the Adobe colour-transform marker survives');
+  assert(has('JFIF'), 'the JFIF header survives');
+  assert(!has('Exif'), 'EXIF is gone');
+  assert(!has('Photoshop'), 'the IPTC block is gone');
+  assert(!has('a plain comment'), 'the comment is gone');
+  assert(!has('FPXR'), 'an APP2 that is not a profile is still treated as metadata');
+  assert.strictEqual(out.data.subarray(out.data.length - 5).toString('latin1'), '\x11\x22\x33\xff\xd9', 'the scan data is untouched');
+
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([len, Buffer.from(type, 'latin1'), data, Buffer.alloc(4)]);
+  };
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', Buffer.alloc(13)),
+    chunk('iCCP', Buffer.from('Display P3\0\0compressed', 'latin1')),
+    chunk('tEXt', Buffer.from('Author\0Ada Lovelace', 'latin1')),
+    chunk('tIME', Buffer.alloc(7)),
+    chunk('IDAT', Buffer.from('pixels', 'latin1')),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+  const pout = scrub(png);
+  assert(pout.ok, 'the png scrubs');
+  assert(pout.data.indexOf(Buffer.from('iCCP', 'latin1')) !== -1, 'the png colour profile survives');
+  assert(pout.data.indexOf(Buffer.from('IDAT', 'latin1')) !== -1, 'the image data survives');
+  assert.strictEqual(pout.data.indexOf(Buffer.from('Ada Lovelace', 'latin1')), -1, 'the text chunk is gone');
+  assert.strictEqual(pout.data.indexOf(Buffer.from('tIME', 'latin1')), -1, 'the timestamp chunk is gone');
+});
+
+// The OpenDocument scrubber used to clear less than the Office one, so the
+// same button left a .odt still carrying its title, subject, keywords and
+// all three dates.
+check('an OpenDocument file is cleaned as thoroughly as an Office one', () => {
+  const buf = buildOdt({
+    meta: ODT_META({
+      creator: 'Ada Lovelace', lastBy: 'Charles Babbage',
+      created: '2024-01-05T09:00:00', modified: '2024-02-11T16:30:00',
+      title: 'Q3 Restructuring', subject: 'Redundancies', description: 'do not circulate',
+      keyword: 'confidential',
+    }),
+  });
+
+  const before = analyze(buf, { name: 'draft.odt' });
+  assert(before.people.length >= 2, 'the original names two people');
+  assert(before.effort.minutes > 0, 'the original records editing time');
+  assert(before.times.some((t) => t.label === 'Created'), 'the original is dated');
+
+  const out = scrub(buf);
+  assert(out.ok, `scrub failed: ${out.reason}`);
+  const after = analyze(out.data, { name: 'clean.odt' });
+
+  assert.strictEqual(after.people.length, 0, `names left: ${JSON.stringify(after.people)}`);
+  assert.strictEqual(after.effort.minutes, 0, 'editing duration reset');
+  assert.strictEqual(after.effort.revisions, 1, 'save count reset');
+  assert(!after.times.some((t) => ['Created', 'Last modified', 'Last printed'].includes(t.label)),
+    `dates left: ${JSON.stringify(after.times)}`);
+  const text = JSON.stringify(after.groups);
+  for (const gone of ['Q3 Restructuring', 'Redundancies', 'do not circulate', 'confidential']) {
+    assert(!text.includes(gone), `"${gone}" survived the scrub`);
+  }
+  // mimetype has to stay first and stored, or the file stops being an ODF.
+  const rebuilt = zip.open(out.data);
+  assert.strictEqual(rebuilt.entries[0].name, 'mimetype', 'mimetype is still the first entry');
+  assert.strictEqual(rebuilt.entries[0].method, 0, 'mimetype is still stored uncompressed');
+});
+
 // The worst way for the scrubber to fail is quietly. A part that will not
 // decompress cannot be written back, so the rebuilt file would simply not
 // contain it, and the cleaned copy usually goes straight to somebody else
@@ -868,6 +991,31 @@ check('address-shaped noise is not reported as an email', () => {
   const r = analyze(text, { name: 'sample.pdf' });
   const found = r.emails.map((e) => e.address);
   assert.deepStrictEqual(found, ['real.person@example.com'], `got ${JSON.stringify(found)}`);
+});
+
+// Two shapes of malformed input that used to throw out of the parser rather
+// than be shrugged off. Both abandoned everything the parse had not reached
+// yet, so one odd link cost the reader the embedded photos as well.
+check('malformed entities and link targets do not sink the parse', () => {
+  const r = analyze(buildDocx({
+    creator: 'Jo &#99999999; Smith', lastBy: 'Jo Smith', totalTime: 30, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
+    title: 'Budget &#xFFFFFFF; 2024',
+    rels: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://x/image" Target="file:///C:\\Users\\jsmith\\Pictures\\100%_final.png" TargetMode="External"/>
+    </Relationships>`,
+  }), { name: 'odd.docx' });
+
+  assert.deepStrictEqual(r.errors, [], `the parse finished: ${r.errors.join('; ')}`);
+  assert(r.people.some((p) => /Jo/.test(p.name)), 'the author is still read');
+  assert(r.paths.some((p) => /100%_final\.png/.test(p.value)), `the undecodable target is still shown: ${JSON.stringify(r.paths)}`);
+  assert(r.packaging, 'the packaging pass still ran, which it did not when this threw');
+
+  // The out-of-range entity is left on the page rather than decoded or thrown.
+  const { text } = require('../lib/xml');
+  assert.strictEqual(text('<dc:creator>A&#99999999;B</dc:creator>', 'dc:creator'), 'A&#99999999;B');
+  assert.strictEqual(text('<dc:creator>A&#xD800;B</dc:creator>', 'dc:creator'), 'A&#xD800;B');
+  assert.strictEqual(text('<dc:creator>A&#8217;B</dc:creator>', 'dc:creator'), 'A\u2019B');
 });
 
 check('a zip that is not an Office file is described as an archive', () => {
