@@ -678,6 +678,63 @@ check('strips GPS from a photo embedded in a document', () => {
   assert(!r.gpsPoints || !r.gpsPoints.length, 'embedded gps gone');
 });
 
+// The cleaner rewrites what describes a document and never the document. That
+// is the right line, but "19 things removed" reads as "there is nothing left
+// in here", and on a marked-up draft the most revealing things are the ones
+// deliberately left. So the report names them, and what it names has to be
+// true: each one is checked to be genuinely still there afterwards.
+check('names what a cleaned copy will still carry, and is right about it', () => {
+  const buf = buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Charles Babbage', totalTime: 90, words: 900,
+    created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z',
+    document: '<w:document xmlns:w="x"><w:body>'
+      + '<w:p><w:del w:id="1" w:author="Grace Hopper" w:date="2024-02-01T10:00:00Z">'
+      + '<w:r><w:delText>the closure was decided in January</w:delText></w:r></w:del></w:p>'
+      + '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>do not put the figure in writing</w:t></w:r></w:p>'
+      + '</w:body></w:document>',
+    comments: '<w:comments xmlns:w="x"><w:comment w:id="1" w:author="Grace Hopper" w:date="2024-02-05T09:00:00Z">'
+      + '<w:p><w:r><w:t>this is blunter than it should be</w:t></w:r></w:p></w:comment></w:comments>',
+    rels: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://x/link" Target="\\\\FILESRV01\\Legal\\contract.docx" TargetMode="External"/>
+    </Relationships>`,
+  });
+
+  const r = analyze(buf, { name: 'draft.docx' });
+  assert(r.scrub.supported, 'a cleaned copy can be made');
+  const said = r.scrub.leaves.join(' ');
+  assert(/tracked changes/i.test(said), `tracked changes named: ${said}`);
+  assert(/comments/i.test(said), 'comments named');
+  assert(/hidden text/i.test(said), 'hidden text named');
+  assert(/full path/i.test(said), 'the linked path named');
+  assert.strictEqual(r.scrub.leaves.length, 4, `nothing else claimed: ${JSON.stringify(r.scrub.leaves)}`);
+
+  // Everything it says it leaves has to actually be there afterwards. The
+  // parts are deflated, so this has to read them out rather than search the
+  // archive bytes, which would quietly match nothing and prove nothing.
+  const out = scrub(buf);
+  assert(out.ok, `scrub succeeded: ${out.reason}`);
+  const after = zip.open(out.data);
+  const doc = after.readText('word/document.xml');
+  const comments = after.readText('word/comments.xml');
+  const rels = after.readText('word/_rels/document.xml.rels');
+  const core = after.readText('docProps/core.xml');
+
+  assert(doc.includes('the closure was decided in January'), 'the deleted text is still there, as promised');
+  assert(comments.includes('this is blunter than it should be'), 'the comment text is still there');
+  assert(doc.includes('do not put the figure in writing'), 'the hidden text is still there');
+  assert(rels.includes('FILESRV01'), 'the linked path is still there');
+  // And the metadata it does claim to remove really has gone.
+  assert(!core.includes('Ada Lovelace'), 'the author name is gone');
+  assert(!/w:author="Grace Hopper"/.test(doc + comments), 'the names on the changes and comments are gone');
+  assert(/w:author="Author"/.test(doc + comments), 'they are renamed rather than left blank');
+
+  const clean = analyze(buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 20, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
+  }), { name: 'plain.docx' });
+  assert.deepStrictEqual(clean.scrub.leaves, [], 'a file with none of it claims nothing');
+});
+
 check('refuses formats it cannot rewrite safely', () => {
   const out = scrub(Buffer.from('%PDF-1.7\n%%EOF\n'));
   assert(!out.ok, 'declines PDFs');

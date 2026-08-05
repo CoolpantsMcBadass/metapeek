@@ -361,16 +361,23 @@ function renderReport(r) {
 
   built.forEach((sec) => root.appendChild(sec));
 
-  // Formats that cannot be rewritten safely say so rather than going quiet.
-  if (r.scrub && !r.scrub.supported && r.scrub.reason) {
+  // The footnote says one of two things. Either no cleaned copy can be made
+  // of this format at all, or one can, but it will not be the whole story and
+  // the reader should know that before pressing the button rather than after.
+  const bullets = (intro, items) => {
     const foot = el('div', 'footnote');
-    foot.appendChild(el('p', null, `No cleaned copy can be made of this format. ${r.scrub.reason}`));
-    if (r.scrub.actions && r.scrub.actions.length) {
-      const list = el('ul');
-      r.scrub.actions.forEach((a) => list.appendChild(el('li', null, a)));
-      foot.appendChild(list);
-    }
+    foot.appendChild(el('p', null, intro));
+    const list = el('ul');
+    items.forEach((x) => list.appendChild(el('li', null, x)));
+    foot.appendChild(list);
     root.appendChild(foot);
+  };
+
+  if (r.scrub && !r.scrub.supported && r.scrub.reason) {
+    bullets(`No cleaned copy can be made of this format. ${r.scrub.reason}`, r.scrub.actions || []);
+  } else if (r.scrub && r.scrub.supported && r.scrub.leaves && r.scrub.leaves.length) {
+    bullets('A cleaned copy will still carry the things below. They are the document rather than notes about it, '
+      + 'and rewriting what somebody wrote is not this tool’s job, so they are left for you:', r.scrub.leaves);
   }
 
   renderTray(r);
@@ -764,7 +771,14 @@ async function doScrub(r, btn) {
     return;
   }
   const n = (res.changes || []).length;
-  toast(`Cleaned copy saved as ${res.savedTo.split('/').pop()}${n ? `. ${n} ${plural(n, 'thing', 'things')} removed.` : ''}`);
+  const left = (r.scrub && r.scrub.leaves && r.scrub.leaves.length) || 0;
+  const parts = [`Cleaned copy saved as ${res.savedTo.split('/').pop()}`];
+  if (n) parts.push(`${n} ${plural(n, 'thing', 'things')} removed`);
+  // The count that stays is the half worth saying out loud. On its own,
+  // "19 things removed" reads as "there is nothing left in here", and on a
+  // marked-up draft that is the opposite of true.
+  if (left) parts.push(`${left} left in place, ${left === 1 ? 'it is' : 'they are'} part of the document`);
+  toast(`${parts.join('. ')}.`);
   window.metapeek.reveal(res.savedTo);
 }
 
