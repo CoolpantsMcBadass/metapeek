@@ -324,8 +324,7 @@ ipcMain.handle('pick-files', async (_e, multiple) => {
 ipcMain.handle('scrub-file', async (_e, filePath) => {
   try {
     const buf = await readResilient(filePath, { onStatus: sendStatus, maxBytes: MAX_BYTES });
-    const ext = path.extname(filePath).slice(1).toLowerCase();
-    const result = scrub(buf, ext);
+    const result = scrub(buf);
     if (!result.ok) return { ok: false, error: result.reason };
 
     const suggested = path.join(path.dirname(filePath), scrubbedName(path.basename(filePath)));

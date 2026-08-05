@@ -255,6 +255,30 @@ check('finds comment authors and their account addresses', () => {
   assert(r.leaks.some((l) => /comments are still/i.test(l.title)), 'comment leak raised');
 });
 
+// presenceInfo is optional, and a person without one used to shift every
+// pairing after it, printing one commenter's name against the next one's
+// work address. Naming the wrong person is worse than naming nobody.
+check('matches each commenter to their own account address', () => {
+  const r = analyze(buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 30, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z',
+    people: '<w15:people xmlns:w15="y">'
+      + '<w15:person w15:author="Alice Smith"/>'
+      + '<w15:person w15:author="Carol Vance"><w15:presenceInfo w15:providerId="AD" w15:userId="carol@corp.example"/></w15:person>'
+      + '<w15:person w15:author="Bob Jones"><w15:presenceInfo w15:providerId="AD" w15:userId="bob@corp.example"/></w15:person>'
+      + '</w15:people>',
+  }), { name: 'test.docx' });
+
+  const group = r.groups.find((g) => /Accounts behind the comments/i.test(g.title));
+  assert(group, 'the accounts group is reported');
+  const pairs = Object.fromEntries(group.rows.map((row) => [row.label, row.value]));
+  assert.deepStrictEqual(pairs, {
+    'Carol Vance': 'carol@corp.example',
+    'Bob Jones': 'bob@corp.example',
+  }, `paired wrongly: ${JSON.stringify(pairs)}`);
+  assert(r.people.some((p) => p.name === 'Alice Smith'), 'the person with no address is still listed');
+});
+
 check('flags hidden text', () => {
   const r = analyze(buildDocx({
     creator: 'A', lastBy: 'A', totalTime: 10, words: 100,
@@ -411,7 +435,7 @@ check('removes names, company and editing time from a docx', () => {
     created: '2024-01-05T09:00:00Z', modified: '2024-02-11T16:30:00Z', company: 'Analytical Engines Ltd',
     document: '<w:document xmlns:w="x"><w:body><w:ins w:id="1" w:author="Grace Hopper" w:date="2024-02-01T10:00:00Z"><w:r><w:t>x</w:t></w:r></w:ins></w:body></w:document>',
   });
-  const out = scrub(buf, 'docx');
+  const out = scrub(buf);
   assert(out.ok, `scrub failed: ${out.reason}`);
   const r = analyze(out.data, { name: 'clean.docx' });
   assert.strictEqual(r.people.filter((p) => p.name !== 'Author').length, 0, `names left: ${JSON.stringify(r.people)}`);
@@ -441,7 +465,7 @@ check('a cleaned copy gives up its history, dates, addresses and add-ins', () =>
   assert(before.emails.length >= 1, 'the original carries an address');
   assert(before.tools.length >= 1, 'the original names its tools');
 
-  const out = scrub(buf, 'docx');
+  const out = scrub(buf);
   assert(out.ok, `scrub failed: ${out.reason}`);
   const r = analyze(out.data, { name: 'clean.docx' });
 
@@ -460,7 +484,7 @@ check('keeps the scrubbed docx readable as a zip package', () => {
     creator: 'A', lastBy: 'B', totalTime: 10, words: 100,
     created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
   });
-  const out = scrub(buf, 'docx');
+  const out = scrub(buf);
   const z = zip.open(out.data);
   assert(z, 'output is a valid zip');
   const original = zip.open(buf);
@@ -486,15 +510,43 @@ check('strips GPS from a photo embedded in a document', () => {
     creator: 'A', lastBy: 'A', totalTime: 20, words: 100,
     created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z', media: jpeg,
   });
-  const out = scrub(buf, 'docx');
+  const out = scrub(buf);
   const r = analyze(out.data, { name: 'clean.docx' });
   assert(!r.gpsPoints || !r.gpsPoints.length, 'embedded gps gone');
 });
 
 check('refuses formats it cannot rewrite safely', () => {
-  const out = scrub(Buffer.from('%PDF-1.7\n%%EOF\n'), 'pdf');
+  const out = scrub(Buffer.from('%PDF-1.7\n%%EOF\n'));
   assert(!out.ok, 'declines PDFs');
   assert(out.reason, 'gives a reason');
+});
+
+// The worst way for the scrubber to fail is quietly. A part that will not
+// decompress cannot be written back, so the rebuilt file would simply not
+// contain it, and the cleaned copy usually goes straight to somebody else
+// without being opened. Refusing the whole job is the only safe answer.
+check('refuses to write a cleaned copy it cannot rebuild in full', () => {
+  const buf = buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', totalTime: 20, words: 100,
+    created: '2024-01-05T09:00:00Z', modified: '2024-01-06T09:00:00Z',
+  });
+  assert(scrub(buf).ok, 'the intact file still scrubs');
+
+  // Corrupt the deflate stream of one part, leaving the archive itself valid.
+  const z = zip.open(buf);
+  for (const name of ['word/settings.xml', 'word/document.xml']) {
+    const damaged = Buffer.from(buf);
+    const e = z.byName.get(name);
+    const at = e.headerOffset + 30 + damaged.readUInt16LE(e.headerOffset + 26) + damaged.readUInt16LE(e.headerOffset + 28);
+    damaged[at] ^= 0xff;
+    damaged[at + 1] ^= 0xff;
+    assert.strictEqual(zip.open(damaged).read(name), null, `${name} is genuinely unreadable`);
+
+    const out = scrub(damaged);
+    assert(!out.ok, `refused to rebuild without ${name}`);
+    assert(out.reason.includes(name), `the reason names the missing part: ${out.reason}`);
+    assert(!out.data, 'no file is offered');
+  }
 });
 
 console.log('\nSlow and evicted files');
@@ -620,6 +672,36 @@ check('names the library that built a file and does not call it a person', () =>
   assert(r.origin.some((s) => /counters were never updated/i.test(s.title)), 'zero counters caught');
   assert(r.people.every((p) => p.tool), 'the library is marked as a tool, not a person');
   assert(!r.leaks.some((l) => /name is attached/i.test(l.title)), 'no privacy warning about a library name');
+});
+
+// Claude, Gemini and Copilot are all somebody's name as well as somebody's
+// software. Reading the author field as a product struck the person off the
+// report entirely and told the reader no name was recorded, while the name
+// sat in the file the whole time.
+check('a person whose name collides with an AI assistant is still a person', () => {
+  for (const name of ['Claude Martin', 'Gemini Rodriguez', 'Copilot Nguyen']) {
+    const r = analyze(buildDocx({
+      creator: name, lastBy: name, totalTime: 45, words: 900,
+      created: '2024-03-01T09:00:00Z', modified: '2024-03-04T11:00:00Z',
+      document: body([['00A1B2C3', LONG], ['00D4E5F6', LONG]]),
+    }), { name: 'essay.docx' });
+    assert(r.people.some((p) => p.name === name && !p.tool), `${name} is a person`);
+    assert(r.leaks.some((l) => /name is attached/i.test(l.title)), `${name} raises the name leak`);
+    assert(!r.origin.some((s) => /A program assembled this file/i.test(s.title)),
+      `${name} is not accused of being a generator`);
+    assert(!/No personal name is recorded/i.test(r.summary.join(' ')), `${name} appears in the summary`);
+  }
+
+  // The product itself, signed as the author, is still caught.
+  for (const tool of ['Claude', 'ChatGPT', 'Claude 3.5']) {
+    const r = analyze(buildDocx({
+      creator: tool, lastBy: tool, totalTime: 0, words: 900,
+      created: '2024-03-01T09:00:00Z', modified: '2024-03-01T09:00:00Z',
+      document: body([['00A1B2C3', LONG]]),
+    }), { name: 'made.docx' });
+    assert(r.people.every((p) => p.tool), `${tool} is read as software`);
+    assert(r.origin.some((s) => /A program assembled this file/i.test(s.title)), `${tool} named as a generator`);
+  }
 });
 
 // Office records every add-in opened against a document. The same add-in is
