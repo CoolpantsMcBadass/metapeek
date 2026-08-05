@@ -33,8 +33,13 @@
   --radius: 14px;
 }
 
+/* The app answers prefers-color-scheme from nativeTheme, so main.js decides
+   the theme and this stylesheet needs to know nothing about it. A web page has
+   no such lever: the only thing above the CSS is the system setting. So the
+   dark palette steps aside for a root that has asked for light, which is how
+   docs/index.html pins the page the way the app's default pins the app. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --desk: #1a1917;
     --dot: #232120;
     --paper: #242320;
@@ -288,11 +293,13 @@ body {
 #app::-webkit-scrollbar-button:vertical:increment {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Cpath d='M7 9.4L3.6 4.6h6.8z' fill='%232e2c27'/%3E%3C/svg%3E");
 }
+/* These arrows carry their colour inside a data URI, so they cannot read a
+   token and have to be swapped by hand. Same opt-out as the palette above. */
 @media (prefers-color-scheme: dark) {
-  #app::-webkit-scrollbar-button:vertical:decrement {
+  :root:not([data-theme="light"]) #app::-webkit-scrollbar-button:vertical:decrement {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Cpath d='M7 4.6l3.4 4.8H3.6z' fill='%23e8e5dd'/%3E%3C/svg%3E");
   }
-  #app::-webkit-scrollbar-button:vertical:increment {
+  :root:not([data-theme="light"]) #app::-webkit-scrollbar-button:vertical:increment {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14'%3E%3Cpath d='M7 9.4L3.6 4.6h6.8z' fill='%23e8e5dd'/%3E%3C/svg%3E");
   }
 }
