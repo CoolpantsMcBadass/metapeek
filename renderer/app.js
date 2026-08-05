@@ -106,18 +106,24 @@ function syncChrome(which) {
   const pair = which === 'compare' ? state.compare : [];
   const path = r && r.file ? r.file.path : null;
 
-  $('t-reveal').disabled = !path;
-  $('t-scrub').disabled = !(r && r.scrub && r.scrub.supported && path);
-  $('t-save').disabled = !(r || pair.length);
+  // Some of this chrome only exists in the app: the web page cannot reveal a
+  // file in Finder and has no folder to name.
+  const setDisabled = (id, off) => {
+    const node = $(id);
+    if (node) node.disabled = off;
+  };
+  setDisabled('t-reveal', !path);
+  setDisabled('t-scrub', !(r && r.scrub && r.scrub.supported && path));
+  setDisabled('t-save', !(r || pair.length));
 
   const loc = $('loc');
-  if (path) {
+  if (loc && path) {
     const cut = path.lastIndexOf('/') + 1;
     $('loc-dir').textContent = prettyDir(path.slice(0, cut));
     $('loc-base').textContent = path.slice(cut);
     $('loc-field').dataset.tip = `Show “${path.slice(cut)}” in Finder`;
     loc.classList.remove('hidden');
-  } else {
+  } else if (loc) {
     loc.classList.add('hidden');
   }
 
@@ -1035,18 +1041,19 @@ $('browse').addEventListener('click', pickOne);
 
 // main.js opens the window with frame:false, so these three are the only way
 // to minimise, zoom or close it.
-$('w-min').addEventListener('click', () => window.metapeek.windowCmd('minimize'));
-$('w-max').addEventListener('click', () => window.metapeek.windowCmd('maximize'));
-$('w-close').addEventListener('click', () => window.metapeek.windowCmd('close'));
+bind('w-min', 'click', () => window.metapeek.windowCmd('minimize'));
+bind('w-max', 'click', () => window.metapeek.windowCmd('maximize'));
+bind('w-close', 'click', () => window.metapeek.windowCmd('close'));
 
 // A frameless title bar loses the system's double-click-to-zoom, which is
 // muscle memory on macOS. Put it back.
-$('titlebar').addEventListener('dblclick', (e) => {
+bind('titlebar', 'dblclick', (e) => {
   if (!e.target.closest('.wctl')) window.metapeek.windowCmd('maximize');
 });
 
 function paintMaxButton(maximized) {
   const b = $('w-max');
+  if (!b) return;
   b.dataset.tip = maximized ? 'Restore' : 'Zoom';
   b.setAttribute('aria-label', b.dataset.tip);
   b.classList.toggle('is-max', !!maximized);
@@ -1056,14 +1063,23 @@ window.metapeek.isMaximized().then(paintMaxButton);
 
 // ---------- toolbar ----------
 
-$('t-open').addEventListener('click', pickOne);
-$('t-compare').addEventListener('click', pickCompare);
-$('t-save').addEventListener('click', () => saveReport('md'));
-$('t-scrub').addEventListener('click', (e) => {
+// Bind by id, skipping what is not there. The same script runs in the app
+// and on the web page, and the web page has no window controls to draw and
+// nowhere to reveal a file, so those elements are simply absent rather than
+// present and dead.
+function bind(id, event, handler) {
+  const node = $(id);
+  if (node) node.addEventListener(event, handler);
+}
+
+bind('t-open', 'click', pickOne);
+bind('t-compare', 'click', pickCompare);
+bind('t-save', 'click', () => saveReport('md'));
+bind('t-scrub', 'click', (e) => {
   if (state.current) doScrub(state.current, e.currentTarget);
 });
-$('t-reveal').addEventListener('click', revealCurrent);
-$('loc-field').addEventListener('click', revealCurrent);
+bind('t-reveal', 'click', revealCurrent);
+bind('loc-field', 'click', revealCurrent);
 
 function revealCurrent() {
   const p = state.current && state.current.file ? state.current.file.path : null;

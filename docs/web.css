@@ -1,0 +1,94 @@
+/* Web-only layer over app.css.
+   The app is a frameless window: it draws its own panel and the desk behind
+   it is your actual desktop. On a web page the browser owns the window, so
+   the desk has to be drawn too, and the panel sits on it at the size the app
+   opens at. Nothing here restyles the report itself; that is app.css's job
+   in both builds. */
+
+html, body {
+  height: auto;
+  min-height: 100%;
+}
+
+body {
+  /* The app keeps the margin transparent so its own black outline is the
+     outermost thing on screen. Here there is a page behind it, and the page
+     is the desk. */
+  background-color: var(--desk);
+  background-image:
+    radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  padding: 26px 18px 34px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 16px;
+}
+
+/* An inspector palette, at the size the app opens at, rather than a page
+   that sprawls to whatever width the window happens to be. */
+.win {
+  flex: 0 0 auto;
+  width: 420px;
+  max-width: 100%;
+  height: 680px;
+  /* Leave room for the colophon underneath without the panel ever being
+     taller than the screen it is read on. */
+  max-height: calc(100vh - 120px);
+  min-height: 420px;
+}
+
+/* The title bar is a drag handle in the app and a heading here. */
+.titlebar {
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.colophon {
+  flex: 0 0 auto;
+  width: 420px;
+  max-width: 100%;
+  margin: 0;
+  color: var(--dim);
+  font: 10.5px/1.6 var(--ui);
+  text-align: center;
+  text-wrap: pretty;
+}
+.colophon a {
+  color: var(--signal);
+  text-underline-offset: 2px;
+}
+
+/* On a phone the panel is the page. A fixed 420 with a scrollbar beside it
+   wastes the only axis there is. */
+@media (max-width: 520px) {
+  body {
+    padding: 12px 10px 22px;
+    gap: 12px;
+  }
+  .win {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    /* Tall enough to read a finding without the report scrolling inside a
+       page that also scrolls, which is the worst of both. */
+    max-height: none;
+  }
+  #app {
+    min-height: 62vh;
+  }
+  .colophon { width: 100%; }
+}
+
+/* Someone who has asked for less motion should not get the scanline sweep
+   or the staggered entrances. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

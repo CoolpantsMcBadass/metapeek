@@ -8,8 +8,10 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node tools/selftest.js",
+    "test": "node tools/selftest.js && node tools/bundle.js --check && node tools/selftest-web.js",
     "inspect": "node tools/inspect.js",
+    "bundle": "node tools/bundle.js",
+    "serve": "node tools/bundle.js && cd docs && python3 -m http.server 8123",
     "icon": "node build/make-icon.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",

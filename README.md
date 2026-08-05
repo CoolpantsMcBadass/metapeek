@@ -3,10 +3,28 @@
 Drop a document in, see everything it quietly remembers: who touched it, how
 long they worked on it, and what it gives away about them.
 
-A desktop app for macOS. Everything happens locally — there is no network code
-in the app at all — and your original file is never modified.
+A desktop app for macOS and a web page that does the same job. Everything
+happens locally — there is no network code in either build — and your original
+file is never modified.
 
-## Running it
+## Using it in a browser
+
+**<https://coolpantsmcbadass.github.io/metapeek/>** — nothing to install, and
+it works on any operating system.
+
+The page reads your file in the tab. It is served with a Content-Security-Policy
+that has `connect-src 'none'`, so the browser will not let it open a network
+connection even if it tried to: load the page, turn the network off, and it
+still works. That is a stronger promise than the desktop app can make, and it
+is the reason the web build exists.
+
+The same parsers run in both builds. `lib/` is written for Node and the browser
+gets it through hand-written `Buffer`, `zlib` and SHA-256 shims, so there is one
+copy of the parsing code rather than two that drift. `tools/selftest-web.js`
+holds the two side by side and checks that every field of every report comes out
+the same; it is run against several hundred real documents.
+
+## Running the desktop app
 
 ```
 npm install
@@ -197,7 +215,8 @@ section reports is what the file's own bookkeeping supports.
 ## Development
 
 ```
-node tools/selftest.js          # 40 checks against synthetic fixtures
+npm test                        # every check below, and the web build's freshness
+node tools/selftest.js          # 65 checks against synthetic fixtures
 node tools/inspect.js file.pdf  # terminal report, no Electron needed
 node tools/inspect.js file.pdf --json
 ```
@@ -207,6 +226,26 @@ to find — GPS in a photo, tracked changes, hidden text, network paths — and
 asserts it finds them. It also checks that random bytes produce no findings at
 all, which is the failure mode that matters most: a tool like this is only
 useful if you can trust it when it says nothing is there.
+
+### The web build
+
+```
+npm run bundle                  # rebuild docs/ from lib/, renderer/ and web/
+npm run serve                   # rebuild, then serve docs/ on :8123
+node tools/selftest-web.js      # shims against Node's own Buffer, zlib, crypto
+node tools/selftest-web.js --list files.txt   # and whole reports, over real files
+```
+
+`docs/` is generated and committed, because that is what GitHub Pages serves.
+Do not edit `docs/app.js`, `docs/app.css`, `docs/bridge.js` or the bundle by
+hand; `tools/bundle.js` overwrites all four. Only `docs/index.html` and
+`docs/web.css` are written for the web, because they are the only things that
+genuinely differ. `npm test` fails if the committed build is stale.
+
+Given files, `selftest-web.js` runs both builds over each one and compares the
+reports field by field. Passing it a folder of real documents is the test worth
+running before shipping a change to a parser; the shims were written against
+577 of them.
 
 ## Layout
 
@@ -224,13 +263,25 @@ lib/image.js     EXIF, XMP and PNG chunks
 lib/analyze.js   picks a parser, derives effort, anomalies, de-duplicates
 lib/scrub.js     writes cleaned copies
 lib/readfile.js  reading that survives iCloud eviction and slow fetches
-renderer/        the interface
+renderer/        the interface, shared by both builds
+web/shims/       Buffer, zlib and SHA-256, so lib/ runs in a browser
+web/bridge.js    the web build's stand-in for preload.js
+tools/bundle.js  packs lib/ + shims + renderer/ into docs/
+docs/            the generated web build, served by GitHub Pages
 build/           the icon, and the script that draws it
 ```
 
-The app has no runtime dependencies beyond Electron itself. Every format is
-parsed from the bytes up. The packager is a dev dependency and nothing in
-`lib/` or `renderer/` knows it exists.
+The app has no runtime dependencies beyond Electron itself, and the web build
+has none at all. Every format is parsed from the bytes up, and so is everything
+the browser is missing: the DEFLATE decompressor, the compressor that writes
+cleaned copies, and SHA-256. The packager is a dev dependency and nothing in
+`lib/`, `renderer/` or `web/` knows it exists.
+
+The browser does ship all three of those natively, in `DecompressionStream` and
+`crypto.subtle`, and neither can be used here: both are asynchronous, and every
+parser in `lib/` reads compressed parts inline. Making them async would make
+`analyze()` async and every function above it with it, in both builds. Writing
+the synchronous versions was the smaller change.
 
 ## The icon
 
