@@ -48,6 +48,17 @@ for (const f of files) {
     console.log('\n ODDITIES');
     report.anomalies.forEach((a) => console.log(`  ${a.severity.toUpperCase().padEnd(6)} ${a.title}\n         ${a.detail}`));
   }
+  // How the document came to exist. The window has shown this since it was
+  // added; the terminal never has, so the whole of that analysis was
+  // invisible from here.
+  if (report.origin.length) {
+    console.log('\n HOW IT WAS MADE');
+    report.origin.forEach((o) => console.log(`  ${o.severity.toUpperCase().padEnd(6)} ${o.title}\n         ${o.detail}`));
+  }
+  if (report.tools.length) {
+    console.log('\n SOFTWARE THAT WORKED ON IT');
+    report.tools.forEach((t) => console.log(`  ${t.name.padEnd(28)} ${t.detail || t.kind}`));
+  }
   if (report.groups.length) {
     console.log('\n FIELDS');
     for (const g of report.groups) {

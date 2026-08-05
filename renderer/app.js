@@ -907,8 +907,14 @@ function toMarkdown(r) {
     }
     if (r.effort.revisions) L.push(`- Times saved: ${r.effort.revisions}`);
     if (r.stats.words) L.push(`- Words: ${r.stats.words.toLocaleString()}`);
-    if (r.effort.typedShare != null) {
-      L.push(`- Could have been typed in that time: ${Math.round(r.effort.typedShare * 100)}% (about ${r.effort.typedWordsPossible.toLocaleString()} words at ${r.effort.composeWpm} wpm, one typed word for every ${r.effort.wordsPerTypedWord} in the document)`);
+    // Mirrors the panel: once the clock comfortably covers the words there is
+    // no shortfall to describe, and the ratio inverts into nonsense. It read
+    // "one typed word for every 0.1 in the document", which is not a sentence
+    // anybody can act on.
+    if (r.effort.typedShare != null && r.stats.words && r.effort.minutes > 0) {
+      L.push(r.effort.typedShare >= 0.95
+        ? `- Typed here: all of it. The ${r.stats.words.toLocaleString()} words fit inside ${r.effort.humanTime} of editing at ${r.effort.composeWpm} wpm.`
+        : `- Could have been typed in that time: ${Math.round(r.effort.typedShare * 100)}% (about ${r.effort.typedWordsPossible.toLocaleString()} of the ${r.stats.words.toLocaleString()} words at ${r.effort.composeWpm} wpm; the rest arrived by paste, template or dictation)`);
     }
     if (r.trackedWords && r.trackedWords.added) {
       L.push(`- Words added as tracked changes: ${r.trackedWords.added.toLocaleString()}`);

@@ -515,6 +515,30 @@ check('reads a photo comment without its character-set marker', () => {
   }
 });
 
+// EXIF text fields are offsets into the block, so a camera that writes them
+// wrongly points the reader at arbitrary bytes. Those came back as the
+// camera's name, and the Artist tag feeds the list of people, so a run of
+// stray bytes became somebody attached to the document.
+check('bytes that are not text are not reported as a camera or a person', () => {
+  const jpeg = buildExifJpeg(51.5, -0.12, { make: 'TestCam', model: 'Model X', serial: 'Ada Lovelace' });
+  const spoiled = Buffer.from(jpeg);
+  for (const field of ['TestCam\0', 'Model X\0', 'Ada Lovelace\0']) {
+    const at = spoiled.indexOf(Buffer.from(field, 'latin1'));
+    assert(at > 0, `the fixture has a readable ${field.trim()} to spoil`);
+    Buffer.from([0x02, 0x00, 0x1b, 0x7f, 0x03, 0x00, 0x01]).copy(spoiled, at);
+  }
+  const meta = require('../lib/image').extract(spoiled);
+  assert.strictEqual(meta.exif.Make, undefined, `unreadable make dropped, got ${JSON.stringify(meta.exif.Make)}`);
+  assert.strictEqual(meta.exif.Model, undefined, 'unreadable model dropped');
+  assert.strictEqual(meta.exif.BodySerialNumber, undefined, 'unreadable serial dropped');
+  assert(meta.exif.GPSPosition, 'the rest of the block is still read');
+
+  const r = analyze(spoiled, { name: 'photo.jpg' });
+  assert.strictEqual(r.people.length, 0, `no person invented: ${JSON.stringify(r.people)}`);
+  assert(!r.leaks.some((l) => /device that took this photo/i.test(l.title)), 'no camera named');
+  assert(r.leaks.some((l) => /where it was taken/i.test(l.title)), 'the location is still reported');
+});
+
 console.log('\nEditing sessions');
 
 check('separates recorded sessions from those still in the text', () => {
