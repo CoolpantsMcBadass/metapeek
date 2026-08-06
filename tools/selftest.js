@@ -981,9 +981,6 @@ check('an Inkscape drawing gives up the paths it was drawn from', () => {
 
 // The headers carry more about the people and the machines than any document
 // property, and none of it is visible in a mail client.
-
-// The headers carry more about the people and the machines than any document
-// property, and none of it is visible in a mail client.
 check('an email gives up its route, its sender and its blind copies', () => {
   const eml = ['Received: from mx.example.org (mx.example.org [203.0.113.9]) by inbox.example.net; Tue, 4 Aug 2026 09:14:22 -0400',
     'Received: from LAPTOP-7F2K.local (unknown [192.168.1.44]) by mx.example.org; Tue, 4 Aug 2026 09:14:19 -0400',
@@ -1009,7 +1006,6 @@ check('an email gives up its route, its sender and its blind copies', () => {
     `the message id is not an address: ${JSON.stringify(r.emails.map((e) => e.address))}`);
 });
 
-
 check('an EPUB names its author and any watermark identifying the buyer', () => {
   const opf = ['<?xml version="1.0"?><package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>',
     '<dc:title>A Book</dc:title><dc:creator>Ada Lovelace</dc:creator>',
@@ -1030,6 +1026,37 @@ check('an EPUB names its author and any watermark identifying the buyer', () => 
 
 // Pages, Numbers and Keynote keep the document in a protobuf nothing here
 // decodes, and their metadata in two property lists that need no decoding.
+check('an iWork document gives up where it came from and what follows it', () => {
+  const props = Buffer.concat([
+    Buffer.from('bplist00', 'latin1'),
+    Buffer.from([0xd1, 0x01, 0x02,
+      0x5a, ...Buffer.from('fileFormat', 'latin1'),
+      0x53, ...Buffer.from('2.2', 'latin1')]),
+  ]);
+  const history = '<?xml version="1.0"?><plist><array><string>Template: Blank (2017-04-10 15:38)</string><string>M6.2-4582-1</string></array></plist>';
+  const buf = zip.write([
+    { name: 'Index/Document.iwa', data: Buffer.from([0, 1, 2, 3]) },
+    { name: 'Metadata/DocumentIdentifier', data: Buffer.from('17931E8B-669D-4D4B-A456-0D020775E690') },
+    { name: 'Metadata/BuildVersionHistory.plist', data: Buffer.from(history) },
+    { name: 'preview.jpg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) },
+  ]);
+  const r = analyze(buf, { name: 'notes.pages' });
+  assert.strictEqual(r.format, 'Pages document', `recognised: ${r.format}`);
+  const doc = r.groups.find((g) => g.title === 'Document');
+  assert(doc.rows.some((row) => /Blank/.test(String(row.value))), `the template it started from: ${JSON.stringify(doc.rows)}`);
+  assert(r.times.some((t) => t.label === 'Template made'), 'and the date on that template');
+  assert(r.leaks.some((l) => /follows every copy/i.test(l.title)), 'the identifier is reported');
+  assert(r.notes.some((n) => /rendered preview/i.test(n)), 'and the preview picture is pointed at');
+});
+
+// A bundle that is a folder rather than a file is skipped by the walker, so
+// nothing here should claim otherwise.
+check('the plist reader survives rubbish without throwing', () => {
+  const plist = require('../lib/plist');
+  assert.strictEqual(plist.parse(Buffer.from('not a plist')), null, 'a short buffer');
+  assert.strictEqual(plist.parse(Buffer.concat([Buffer.from('bplist00'), Buffer.alloc(40)])), null, 'a header with nothing behind it');
+  assert.deepStrictEqual(plist.parseXmlStrings('<array><string>a</string><string>b</string></array>'), ['a', 'b'], 'the XML form');
+});
 
 console.log('\nRedaction');
 
@@ -1056,16 +1083,11 @@ check('a black box over live text is not a redaction, and is said so', () => {
   assert(leak && leak.severity === 'high', `and reported: ${JSON.stringify(leak)}`);
 });
 
-
 check('a box drawn where the text has gone is left alone', () => {
   const r = analyze(pdfPage('0 g 95 694 260 22 re f BT /F1 12 Tf 100 100 Td (Report follows) Tj ET'), { name: 'clean.pdf' });
   assert.strictEqual(r.redaction.covered, 0, 'nothing under it');
   assert(!covered(r), 'and nothing claimed');
 });
-
-// The two ways to be wrong about an ordinary page. Shading behind a table cell
-// is a filled rectangle with text on it and hides nothing; a black rule or a
-// bullet is filled and dark but far too small to hide a word.
 
 // The two ways to be wrong about an ordinary page. Shading behind a table cell
 // is a filled rectangle with text on it and hides nothing; a black rule or a
@@ -1081,17 +1103,10 @@ check('shaded cells and small marks are not mistaken for redactions', () => {
 
 // The box and the text are often written in different coordinate systems, and
 // only line up once the transform is applied. Ignoring cm would miss this.
-
-// The box and the text are often written in different coordinate systems, and
-// only line up once the transform is applied. Ignoring cm would miss this.
 check('a box and the text under it are compared in the same coordinates', () => {
   const r = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Secret) Tj ET q 1 0 0 1 95 694 cm 0 g 0 0 260 22 re f Q'), { name: 'shifted.pdf' });
   assert.strictEqual(r.redaction.covered, 1, `the transform was applied: ${JSON.stringify(r.redaction)}`);
 });
-
-// A page is painted in the order it is written, so what covers what is a
-// question of sequence. A dark banner with white lettering on it is a box with
-// text at the same place, and it hides nothing: the text goes on top.
 
 // A page is painted in the order it is written, so what covers what is a
 // question of sequence. A dark banner with white lettering on it is a box with
@@ -1105,10 +1120,6 @@ check('text drawn on top of a dark banner is not text hidden under one', () => {
   const hidden = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (SECTION ONE) Tj ET 0 g 95 694 260 22 re f'), { name: 'hidden.pdf' });
   assert.strictEqual(hidden.redaction.covered, 1, 'painted before the box, so under it');
 });
-
-// Colour is often set through a named space with "scn" rather than with "g".
-// Treating an unread colour as the black a page starts with made every filled
-// rectangle look like a redaction: 16 of 149 ordinary PDFs were accused.
 
 // Colour is often set through a named space with "scn" rather than with "g".
 // Treating an unread colour as the black a page starts with made every filled
@@ -1128,9 +1139,6 @@ check('a fill whose colour cannot be read is not assumed to be black', () => {
 
 // Acrobat marks redactions first and removes the text only when they are
 // applied. An unapplied mark is the whole failure sitting in one field.
-
-// Acrobat marks redactions first and removes the text only when they are
-// applied. An unapplied mark is the whole failure sitting in one field.
 check('redactions marked but never applied are reported', () => {
   const r = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Name) Tj ET', '/Annots[<</Subtype/Redact>>]'), { name: 'marked.pdf' });
   const leak = r.leaks.find((l) => /never applied/i.test(l.title));
@@ -1139,20 +1147,11 @@ check('redactions marked but never applied are reported', () => {
 
 // The answer a records request actually turns on: pages that arrived as
 // pictures have nothing in them to select in the first place.
-
-// The answer a records request actually turns on: pages that arrived as
-// pictures have nothing in them to select in the first place.
 check('a document with no text layer says there is nothing to recover', () => {
   const r = analyze(pdfPage('q 612 0 0 792 0 0 cm /Im0 Do Q'), { name: 'scan.pdf' });
   assert(r.notes.some((n) => /no text layer/i.test(n)), `said so: ${JSON.stringify(r.notes)}`);
   assert(!covered(r), 'and claimed nothing about boxes');
 });
-
-// The revision count carries a high-severity finding telling the reader that
-// deleted text may still be recoverable, so a false one is expensive. Only
-// the markers that end a save count: a PDF carrying another PDF brings its
-// own, and used to be reported as a second save of this document.
-
 
 // The revision count carries a high-severity finding telling the reader that
 // deleted text may still be recoverable, so a false one is expensive. Only

@@ -3473,6 +3473,249 @@ module.exports = { parse, packagePath };
 
 });
 
+__define("lib/iwork.js", function (module, exports, require) {
+'use strict';
+// Pages, Numbers and Keynote.
+//
+// Since 2013 the document itself is protobuf wrapped in Snappy, which nothing
+// here decodes. The Metadata folder beside it needs no decoding at all, and it
+// holds the two things worth having.
+//
+// BuildVersionHistory.plist records how the document started and every version
+// of the app that has saved it since. On a real file that reads "Template:
+// Blank (2017-04-10 15:38)" or "csv", so it says whether a document was begun
+// from a template, imported from a spreadsheet, or opened by six different
+// versions of Pages over eight years.
+//
+// Properties.plist holds a set of UUIDs, and they are the interesting part.
+// stableDocumentUUID survives Save As, so two files that look unrelated can be
+// shown to be the same document; shareUUID is the identifier iCloud
+// collaboration hangs off.
+//
+// The preview image at the top of the package is a rendered picture of the
+// first page, which survives redacting the text underneath it.
+
+const plist = require('./plist');
+const image = require('./image');
+const { row } = require('./ooxml');
+
+const KIND = { pages: 'Pages document', numbers: 'Numbers spreadsheet', key: 'Keynote presentation' };
+
+// A saved iWork file, whether it was written as one file or as a bundle.
+function looksLikeIwork(zip) {
+  return zip.has('Metadata/DocumentIdentifier')
+    || zip.has('Metadata/Properties.plist')
+    || zip.names().some((n) => n.startsWith('Index/') && n.endsWith('.iwa'));
+}
+
+function readPlist(zip, name) {
+  const buf = zip.read(name);
+  if (!buf) return null;
+  if (plist.isBinaryPlist(buf)) return plist.parse(buf);
+  return plist.parseXmlStrings(buf.toString('utf8'));
+}
+
+function parse(zip, report) {
+  const ext = report.file.ext;
+  report.formatFamily = 'iwork';
+  report.format = KIND[ext] || 'iWork document';
+
+  const props = readPlist(zip, 'Metadata/Properties.plist') || {};
+  const history = readPlist(zip, 'Metadata/BuildVersionHistory.plist') || [];
+  const identifier = zip.read('Metadata/DocumentIdentifier');
+
+  // The first entry says where the document came from; the rest are the app
+  // builds that have saved it, oldest first.
+  const origin = history.find((h) => /^Template:|^csv$|^tsv$|^import/i.test(String(h)));
+  const builds = history.filter((h) => h !== origin);
+
+  const template = /^Template:\s*(.+?)\s*\((.+)\)\s*$/.exec(String(origin || ''));
+  if (template) {
+    report.time('Template made', template[2], 'BuildVersionHistory.plist',
+      'the date on the template this document was started from, not on the document');
+  }
+
+  report.producer = builds.length ? `${report.format.split(' ')[0]} build ${builds[builds.length - 1]}` : null;
+
+  report.group('Document', [
+    row('Started from', template ? `the "${template[1]}" template` : origin || null,
+      'iWork records how a document began: a template, or a file imported from another format.'),
+    row('App builds that saved it', builds.length ? builds.join(', ') : null,
+      'Every version of the app that has written this file, oldest first. A long list means a long life.'),
+    row('File format version', props.fileFormatVersion),
+    row('Revision', props.revision),
+  ]);
+
+  const ids = ['documentUUID', 'stableDocumentUUID', 'shareUUID', 'privateUUID', 'versionUUID']
+    .filter((k) => props[k])
+    .map((k) => row(k, props[k], k === 'stableDocumentUUID'
+      ? 'Survives Save As and Duplicate, so it is the same in every copy made from this document.'
+      : k === 'shareUUID' ? 'The identifier iCloud collaboration uses for this document.' : undefined));
+  if (ids.length) report.group('Identifiers', ids, { collapsed: true });
+
+  if (identifier || props.stableDocumentUUID) {
+    report.leak('medium', 'This document carries an identifier that follows every copy of it',
+      `${props.stableDocumentUUID || identifier.toString('latin1')}. iWork gives each document an id and keeps it through Save As and Duplicate, so two files with different names, dates and contents can still be shown to be the same document.`,
+      'Metadata/Properties.plist',
+      'Copy the contents into a new document rather than duplicating the file.');
+  }
+
+  // A rendered picture of the first page, sitting at the top of the package.
+  const previews = zip.names().filter((n) => /^preview.*\.(jpe?g|png)$/i.test(n));
+  if (previews.length) {
+    const data = zip.read(previews[0]);
+    const meta = data ? image.extract(data) : null;
+    report.note(`This file carries ${previews.length === 1 ? 'a rendered preview' : `${previews.length} rendered previews`} of its first page. A picture of the page survives anything done to the text underneath it, so a preview made before an edit still shows what was there.`);
+    if (meta && meta.exif && meta.exif.GPSPosition) {
+      report.leak('high', 'The preview image records where it was made',
+        `The preview inside this document carries the coordinates ${meta.exif.GPSPosition.lat}, ${meta.exif.GPSPosition.lon}.`,
+        previews[0], 'Nothing here can rewrite an iWork file. Export to PDF and clean that.');
+    }
+  }
+
+  if (builds.length > 1) {
+    report.note(`This document has been saved by ${builds.length} different versions of the app, which is a record of how long it has been in use.`);
+  }
+
+  report.scrub = {
+    supported: false,
+    reason: 'The document itself is a compressed protobuf stream that MetaPeek does not decode, so a rebuilt file could not be trusted to open.',
+    actions: [
+      'In Pages, Numbers or Keynote: File > Export To, which writes a fresh file without the identifiers',
+      'Or copy the contents into a new document',
+    ],
+  };
+  return report;
+}
+
+module.exports = { parse, looksLikeIwork };
+
+});
+
+__define("lib/plist.js", function (module, exports, require) {
+'use strict';
+// Just enough of Apple's binary property list to read a small dictionary.
+//
+// iWork keeps its document metadata in two of these, and they are the only
+// part of a Pages, Numbers or Keynote file that is readable without decoding
+// the protobuf-inside-Snappy that holds the document itself.
+//
+// Format: the magic "bplist00", then the objects, then an offset table, then
+// a 32-byte trailer saying how wide the offsets and references are and where
+// the table starts. Every object begins with a marker byte whose high nibble
+// is the type and whose low nibble is either the length or a signal that the
+// length follows as its own integer object.
+
+const MAGIC = 'bplist00';
+
+const isBinaryPlist = (buf) => buf.length > 40 && buf.subarray(0, 8).toString('latin1') === MAGIC;
+
+function readUInt(buf, off, size) {
+  let n = 0;
+  for (let i = 0; i < size; i++) n = n * 256 + buf[off + i];
+  return n;
+}
+
+function parse(buf) {
+  if (!isBinaryPlist(buf)) return null;
+
+  const trailer = buf.length - 32;
+  const offsetSize = buf[trailer + 6];
+  const refSize = buf[trailer + 7];
+  const count = readUInt(buf, trailer + 8, 8);
+  const rootRef = readUInt(buf, trailer + 16, 8);
+  const tableStart = readUInt(buf, trailer + 24, 8);
+  if (!offsetSize || !refSize || count > 100000) return null;
+
+  const offsets = [];
+  for (let i = 0; i < count; i++) offsets.push(readUInt(buf, tableStart + i * offsetSize, offsetSize));
+
+  // Cycles are possible in a malformed file, and a plist deep enough to
+  // matter is not one of these anyway.
+  const seen = new Set();
+
+  function object(ref, depth) {
+    if (depth > 12 || ref >= offsets.length || seen.has(`${ref}@${depth}`)) return null;
+    seen.add(`${ref}@${depth}`);
+    let off = offsets[ref];
+    const marker = buf[off];
+    const type = marker >> 4;
+    let length = marker & 0x0f;
+    off += 1;
+
+    // A low nibble of 0xf means the real length is the next object, which is
+    // an integer.
+    const readLength = () => {
+      if (length !== 0x0f) return;
+      const sizeMarker = buf[off];
+      const bytes = 1 << (sizeMarker & 0x0f);
+      off += 1;
+      length = readUInt(buf, off, bytes);
+      off += bytes;
+    };
+
+    switch (type) {
+      case 0x0:
+        return marker === 0x08 ? false : marker === 0x09 ? true : null;
+      case 0x1: {                                   // integer
+        const bytes = 1 << length;
+        return readUInt(buf, off, bytes);
+      }
+      case 0x2:                                     // real
+        return length === 2 ? buf.readFloatBE(off) : buf.readDoubleBE(off);
+      case 0x3:                                     // date, seconds from 2001
+        return new Date(Date.UTC(2001, 0, 1) + buf.readDoubleBE(off) * 1000);
+      case 0x4:                                     // raw data
+        readLength();
+        return buf.subarray(off, off + length);
+      case 0x5:                                     // ASCII string
+        readLength();
+        return buf.subarray(off, off + length).toString('latin1');
+      case 0x6: {                                   // UTF-16BE string
+        readLength();
+        const raw = buf.subarray(off, off + length * 2);
+        return Buffer.from(raw).swap16().toString('ucs2');
+      }
+      case 0xa: case 0xc: {                         // array, set
+        readLength();
+        const out = [];
+        for (let i = 0; i < length; i++) out.push(object(readUInt(buf, off + i * refSize, refSize), depth + 1));
+        return out;
+      }
+      case 0xd: {                                   // dictionary
+        readLength();
+        const out = {};
+        for (let i = 0; i < length; i++) {
+          const key = object(readUInt(buf, off + i * refSize, refSize), depth + 1);
+          const value = object(readUInt(buf, off + (length + i) * refSize, refSize), depth + 1);
+          if (typeof key === 'string') out[key] = value;
+        }
+        return out;
+      }
+      default:
+        return null;
+    }
+  }
+
+  try {
+    return object(rootRef, 0);
+  } catch {
+    return null;
+  }
+}
+
+// The XML form, which is what BuildVersionHistory.plist happens to use. Only
+// the shapes those files actually contain: an array of strings.
+function parseXmlStrings(text) {
+  return [...String(text).matchAll(/<string>([\s\S]*?)<\/string>/g)]
+    .map((m) => m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim())
+    .filter(Boolean);
+}
+
+module.exports = { parse, isBinaryPlist, parseXmlStrings };
+
+});
+
 __define("lib/rtf.js", function (module, exports, require) {
 'use strict';
 // RTF keeps its metadata in an \info group. It is plain text, so this is the
@@ -4409,6 +4652,7 @@ const zip = require('./zip');
 const ooxml = require('./ooxml');
 const odf = require('./odf');
 const epub = require('./epub');
+const iwork = require('./iwork');
 const ole = require('./ole');
 const pdf = require('./pdf');
 const rtf = require('./rtf');
@@ -4420,6 +4664,7 @@ const { row } = require('./ooxml');
 
 const OOXML_EXT = new Set(['docx', 'docm', 'dotx', 'dotm', 'xlsx', 'xlsm', 'xltx', 'pptx', 'pptm', 'ppsx', 'potx']);
 const ODF_EXT = new Set(['odt', 'ods', 'odp', 'odg', 'ott', 'ots', 'otp']);
+const IWORK_EXT = new Set(['pages', 'numbers', 'key']);
 const OLE_EXT = new Set(['doc', 'dot', 'xls', 'xlt', 'ppt', 'pps', 'msg']);
 
 function analyze(buf, meta) {
@@ -4462,6 +4707,7 @@ function route(buf, ext, report, meta) {
     if (names.some((n) => n.startsWith('docProps/')) || OOXML_EXT.has(ext)) return ooxml.parse(z, report);
     if (z.has('meta.xml') || ODF_EXT.has(ext)) return odf.parse(z, report);
     if (z.has('META-INF/container.xml') || ext === 'epub') return epub.parse(z, report);
+    if (IWORK_EXT.has(ext) || iwork.looksLikeIwork(z)) return iwork.parse(z, report);
     return genericZip(z, report, meta);
   }
   if (ole.isOle(buf)) return ole.parse(buf, report);
@@ -5202,7 +5448,7 @@ const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'webp'])
 // read, so a zip sitting in a folder is worth as much attention as a loose
 // document. It is also how an archive inside an archive gets followed.
 const READABLE_EXT = new Set([
-  ...OOXML_EXT, ...ODF_EXT, ...OLE_EXT, ...IMAGE_EXT, 'pdf', 'rtf', 'zip', 'svg', 'eml', 'epub',
+  ...OOXML_EXT, ...ODF_EXT, ...OLE_EXT, ...IMAGE_EXT, ...IWORK_EXT, 'pdf', 'rtf', 'zip', 'svg', 'eml', 'epub',
 ]);
 
 module.exports = { analyze, humanDuration, READABLE_EXT };

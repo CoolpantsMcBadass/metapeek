@@ -86,8 +86,11 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', 'dist', 'out', 'build
 // On macOS a document is not always a file. Keynote, Pages and Numbers can
 // each save as a bundle: a folder the Finder draws as one icon. Walking into
 // one turns a single presentation into sixty rows of its own placeholder art,
-// which is the opposite of what reading a folder is for. Treated as one item
-// and skipped, because nothing here can read one yet.
+// which is the opposite of what reading a folder is for.
+//
+// lib/iwork.js reads the one-file form of all three. The bundle form is a
+// directory, so there is no archive to open, and it is skipped as one item
+// rather than rummaged through.
 const BUNDLE_EXT = new Set([
   'key', 'pages', 'numbers', 'app', 'rtfd', 'band', 'photoslibrary',
   'fcpbundle', 'imovielibrary', 'sparsebundle', 'framework', 'bundle', 'download',
