@@ -265,8 +265,15 @@ if (files.length) {
         differs.push(`${path.basename(file)}: the Node build threw (${err.message})`);
         continue;
       }
+      // Buffer.from copies whatever view it is handed, so the web build gets
+      // its own bytes and cannot be quietly reading Node's Buffer. Spreading
+      // the buffer first was doing the same job the expensive way: it built a
+      // JavaScript array with one number per byte, which for a large file
+      // needs gigabytes and, past about 134 million bytes, is longer than an
+      // array is allowed to be. A 134 MB PDF killed the run here while both
+      // builds read it perfectly well on their own.
       try {
-        b = JSON.stringify(webAnalyze(webBuffer.from([...buf]), meta));
+        b = JSON.stringify(webAnalyze(webBuffer.from(buf), meta));
       } catch (err) {
         differs.push(`${path.basename(file)}: the web build threw (${err.message})`);
         continue;
@@ -301,7 +308,7 @@ if (files.length) {
       let w;
       let n;
       try {
-        w = webScrub(webBuffer.from([...buf]));
+        w = webScrub(webBuffer.from(buf));
         n = nodeScrub(buf);
       } catch (err) {
         scrubProblems.push(`${path.basename(file)}: scrub threw (${err.message})`);
