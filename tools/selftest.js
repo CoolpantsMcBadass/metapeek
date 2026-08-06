@@ -948,6 +948,133 @@ check('a reference that leads nowhere is left out, not printed', () => {
   assert.strictEqual(r.producer, null, `a looping reference leaves no producer, got ${r.producer}`);
 });
 
+// Redacting a PDF means removing the text and then drawing over the gap. A
+// great many "redacted" documents are the second half without the first, and
+// the two look identical on screen. Both mistakes here are expensive, so the
+// negative cases matter as much as the positive one.
+console.log('\nRedaction');
+
+// A one-page PDF whose content stream is exactly what is given, compressed the
+// way a real one would be.
+function pdfPage(content, extra = '') {
+  const stream = require('zlib').deflateSync(Buffer.from(content, 'latin1'));
+  const head = Buffer.from([
+    '%PDF-1.7\n',
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n',
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n',
+    `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${extra}>>endobj\n`,
+    `4 0 obj<</Length ${stream.length}/Filter/FlateDecode>>stream\n`,
+  ].join(''), 'latin1');
+  return Buffer.concat([head, stream, Buffer.from('\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n', 'latin1')]);
+}
+
+const covered = (r) => r.leaks.find((l) => /black box/i.test(l.title));
+
+check('a black box over live text is not a redaction, and is said so', () => {
+  const r = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Officer: Robert Iyengar) Tj ET 0 g 95 694 260 22 re f'), { name: 'marked.pdf' });
+  assert.strictEqual(r.redaction.covered, 1, `the text under the box was found: ${JSON.stringify(r.redaction)}`);
+  const leak = covered(r);
+  assert(leak && leak.severity === 'high', `and reported: ${JSON.stringify(leak)}`);
+});
+
+
+check('a box drawn where the text has gone is left alone', () => {
+  const r = analyze(pdfPage('0 g 95 694 260 22 re f BT /F1 12 Tf 100 100 Td (Report follows) Tj ET'), { name: 'clean.pdf' });
+  assert.strictEqual(r.redaction.covered, 0, 'nothing under it');
+  assert(!covered(r), 'and nothing claimed');
+});
+
+// The two ways to be wrong about an ordinary page. Shading behind a table cell
+// is a filled rectangle with text on it and hides nothing; a black rule or a
+// bullet is filled and dark but far too small to hide a word.
+
+// The two ways to be wrong about an ordinary page. Shading behind a table cell
+// is a filled rectangle with text on it and hides nothing; a black rule or a
+// bullet is filled and dark but far too small to hide a word.
+check('shaded cells and small marks are not mistaken for redactions', () => {
+  const shaded = analyze(pdfPage('0.9 g 95 694 260 22 re f BT /F1 12 Tf 100 700 Td (Total) Tj ET'), { name: 'table.pdf' });
+  assert.strictEqual(shaded.redaction.darkBoxes, 0, 'a light fill is not a black box');
+  assert(!covered(shaded), 'and raises nothing');
+
+  const bullet = analyze(pdfPage('0 g 98 700 4 4 re f BT /F1 12 Tf 100 700 Td (Item one) Tj ET'), { name: 'list.pdf' });
+  assert.strictEqual(bullet.redaction.darkBoxes, 0, `a bullet is too small to hide a word: ${JSON.stringify(bullet.redaction)}`);
+});
+
+// The box and the text are often written in different coordinate systems, and
+// only line up once the transform is applied. Ignoring cm would miss this.
+
+// The box and the text are often written in different coordinate systems, and
+// only line up once the transform is applied. Ignoring cm would miss this.
+check('a box and the text under it are compared in the same coordinates', () => {
+  const r = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Secret) Tj ET q 1 0 0 1 95 694 cm 0 g 0 0 260 22 re f Q'), { name: 'shifted.pdf' });
+  assert.strictEqual(r.redaction.covered, 1, `the transform was applied: ${JSON.stringify(r.redaction)}`);
+});
+
+// A page is painted in the order it is written, so what covers what is a
+// question of sequence. A dark banner with white lettering on it is a box with
+// text at the same place, and it hides nothing: the text goes on top.
+
+// A page is painted in the order it is written, so what covers what is a
+// question of sequence. A dark banner with white lettering on it is a box with
+// text at the same place, and it hides nothing: the text goes on top.
+check('text drawn on top of a dark banner is not text hidden under one', () => {
+  const banner = analyze(pdfPage('0 g 95 694 260 22 re f BT /F1 12 Tf 100 700 Td (SECTION ONE) Tj ET'), { name: 'banner.pdf' });
+  assert.strictEqual(banner.redaction.covered, 0, `painted after the box, so on top of it: ${JSON.stringify(banner.redaction)}`);
+  assert(!covered(banner), 'and nothing claimed');
+
+  // The same two operations the other way round is the case that matters.
+  const hidden = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (SECTION ONE) Tj ET 0 g 95 694 260 22 re f'), { name: 'hidden.pdf' });
+  assert.strictEqual(hidden.redaction.covered, 1, 'painted before the box, so under it');
+});
+
+// Colour is often set through a named space with "scn" rather than with "g".
+// Treating an unread colour as the black a page starts with made every filled
+// rectangle look like a redaction: 16 of 149 ordinary PDFs were accused.
+
+// Colour is often set through a named space with "scn" rather than with "g".
+// Treating an unread colour as the black a page starts with made every filled
+// rectangle look like a redaction: 16 of 149 ordinary PDFs were accused.
+check('a fill whose colour cannot be read is not assumed to be black', () => {
+  const named = analyze(pdfPage('/CS0 cs 1 1 1 scn 95 694 260 22 re f BT /F1 12 Tf 100 700 Td (Total) Tj ET'), { name: 'named.pdf' });
+  assert.strictEqual(named.redaction.darkBoxes, 0, `white through scn is not dark: ${JSON.stringify(named.redaction)}`);
+
+  const pattern = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Under) Tj ET /Pattern cs /P0 scn 95 694 260 22 re f'), { name: 'pattern.pdf' });
+  assert.strictEqual(pattern.redaction.darkBoxes, 0, 'a pattern fill has no colour to read, so it is not counted');
+
+  // But scn with dark components still counts, or the check would be useless
+  // on the documents that use it.
+  const dark = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Under) Tj ET /CS0 cs 0 0 0 scn 95 694 260 22 re f'), { name: 'dark.pdf' });
+  assert.strictEqual(dark.redaction.covered, 1, `black through scn still counts: ${JSON.stringify(dark.redaction)}`);
+});
+
+// Acrobat marks redactions first and removes the text only when they are
+// applied. An unapplied mark is the whole failure sitting in one field.
+
+// Acrobat marks redactions first and removes the text only when they are
+// applied. An unapplied mark is the whole failure sitting in one field.
+check('redactions marked but never applied are reported', () => {
+  const r = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Name) Tj ET', '/Annots[<</Subtype/Redact>>]'), { name: 'marked.pdf' });
+  const leak = r.leaks.find((l) => /never applied/i.test(l.title));
+  assert(leak && leak.severity === 'high', `reported: ${JSON.stringify(r.leaks.map((l) => l.title))}`);
+});
+
+// The answer a records request actually turns on: pages that arrived as
+// pictures have nothing in them to select in the first place.
+
+// The answer a records request actually turns on: pages that arrived as
+// pictures have nothing in them to select in the first place.
+check('a document with no text layer says there is nothing to recover', () => {
+  const r = analyze(pdfPage('q 612 0 0 792 0 0 cm /Im0 Do Q'), { name: 'scan.pdf' });
+  assert(r.notes.some((n) => /no text layer/i.test(n)), `said so: ${JSON.stringify(r.notes)}`);
+  assert(!covered(r), 'and claimed nothing about boxes');
+});
+
+// The revision count carries a high-severity finding telling the reader that
+// deleted text may still be recoverable, so a false one is expensive. Only
+// the markers that end a save count: a PDF carrying another PDF brings its
+// own, and used to be reported as a second save of this document.
+
+
 // The revision count carries a high-severity finding telling the reader that
 // deleted text may still be recoverable, so a false one is expensive. Only
 // the markers that end a save count: a PDF carrying another PDF brings its

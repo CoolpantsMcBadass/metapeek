@@ -306,6 +306,31 @@ session ids once made every run fall back to a single id, so the cleaned file
 reported "one sitting, 100% of the text" and got flagged as a paste. Both
 depths are tested for raising nothing about how the file was made.
 
+## Is it redacted, or just covered?
+
+Redacting a PDF means removing the text and then drawing over the gap. A great
+many "redacted" documents are the second half without the first: a filled
+rectangle painted over text that is still in the file, still selectable, still
+copied out by any reader. On screen the two are identical.
+
+MetaPeek reads the page description and puts the filled rectangles and the
+points where text starts into the same coordinate space, then reports the text
+that begins inside a dark box. It also reports redactions that were **marked
+but never applied**, which is Acrobat's own two-step process left half done.
+
+For a document that arrived as pictures of pages it says the other useful
+thing: there is no text layer, so there is nothing to select or recover, and
+anything blacked out before it was flattened is genuinely gone.
+
+It is deliberately conservative, because both mistakes are expensive. Only dark
+fills count, since shading behind a table cell is a rectangle with text on it
+too. Only the start of a run is tested, since glyph widths need the font. And
+**paint order decides what covers what**: text drawn after a box sits on top of
+it, which is an ordinary dark banner with white lettering, and only text drawn
+before a box is underneath it. Ignoring that, and treating a colour set through
+a named space as the black a page starts at, flagged 16 of 149 ordinary PDFs on
+one Desktop. Both are fixed and tested; the same corpus now flags one.
+
 ## Archives
 
 Drop a zip in and the documents inside it are read as documents, each with its

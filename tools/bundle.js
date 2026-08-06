@@ -31,6 +31,7 @@ const MODULES = [
   'lib/odf.js',
   'lib/ole.js',
   'lib/pdf.js',
+  'lib/redaction.js',
   'lib/rtf.js',
   'lib/image.js',
   'lib/scrub.js',
