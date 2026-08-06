@@ -1530,9 +1530,10 @@ check('--json is one document for the whole run, not one per file', () => {
   const out = runCli([namedFile, quietFile, '--json']);
   assert.strictEqual(out.code, 0, `ran: ${out.stderr}`);
   const parsed = JSON.parse(out.stdout);
-  assert(Array.isArray(parsed), 'an array, so a wrapper can parse one invocation');
-  assert.strictEqual(parsed.length, 2, `one entry per file, got ${parsed.length}`);
-  assert.strictEqual(parsed[0].file.name, 'named.docx', 'in the order given');
+  assert(Array.isArray(parsed.files), 'one shape always: { files, across }');
+  assert.strictEqual(parsed.files.length, 2, `one entry per file, got ${parsed.files.length}`);
+  assert.strictEqual(parsed.files[0].file.name, 'named.docx', 'in the order given');
+  assert(parsed.across, 'and the summary of the set beside them');
 });
 
 check('a file that cannot be read is reported without ending the run', () => {
@@ -1540,7 +1541,7 @@ check('a file that cannot be read is reported without ending the run', () => {
   const out = runCli([missing, namedFile, '--json']);
   assert.strictEqual(out.code, 2, `an unreadable file is exit 2, got ${out.code}`);
   const parsed = JSON.parse(out.stdout);
-  assert.strictEqual(parsed.length, 1, 'the readable file was still analysed');
+  assert.strictEqual(parsed.files.length, 1, 'the readable file was still analysed');
   assert(out.stderr.length > 0, 'and the failure was said out loud, on stderr');
 });
 
@@ -1566,7 +1567,7 @@ mk('Archive.pages/index.docx', named());
 
 const readNames = (args) => {
   const out = runCli([...args, '--json']);
-  return JSON.parse(out.stdout).map((r) => r.file.name).sort();
+  return JSON.parse(out.stdout).files.map((r) => r.file.name).sort();
 };
 
 check('a folder is walked, and the noise beside the documents is left alone', () => {
@@ -1601,6 +1602,95 @@ check('the table puts the worst first and says what stands out', () => {
   // One file is a thing to read, not a list to triage.
   const single = runCli([nodePath.join(tree, 'top.docx')]);
   assert(!/WHAT STANDS OUT/.test(single.stdout), 'a single file prints its report instead');
+});
+
+// --- what a set of files says that no one of them does ---
+
+const { aggregate, relatedNames, lineage } = require('../lib/aggregate');
+const lockfile = require('../lib/lockfile');
+
+// A lock file, built the way Word writes one: a length byte, the name in
+// single bytes, padding, then the same length as a 16-bit value and the name
+// again in UTF-16LE.
+function buildLock(name) {
+  const buf = Buffer.alloc(162);
+  buf[0] = name.length;
+  buf.write(name, 1, 'latin1');
+  buf.writeUInt16LE(name.length, 0x36);
+  buf.write(name, 0x38, 'ucs2');
+  return buf;
+}
+
+check('a lock file gives up the name of whoever had the document open', () => {
+  assert.strictEqual(lockfile.ownerName(buildLock('William Parker')), 'William Parker', 'a name with a space in it');
+  assert.strictEqual(lockfile.ownerName(buildLock('Ada')), 'Ada', 'a short one');
+  assert.strictEqual(lockfile.ownerName(Buffer.alloc(162)), null, 'an empty file names nobody');
+  assert.strictEqual(lockfile.ownerName(Buffer.from('nonsense')), null, 'and neither does a file of the wrong shape');
+  assert.strictEqual(lockfile.documentSuffix('~$deo 2 transcript.docx'), 'deo 2 transcript.docx',
+    'the document it belonged to, minus the two characters Office drops');
+});
+
+// Counting distinct names says nothing: a folder of coursework holds a dozen
+// because a dozen people wrote it. What says something is two spellings of
+// one person, and the two strengths of that must not be stated alike.
+check('names that are the same person are picked out, and only those', () => {
+  const r = relatedNames(['William Parker', 'williamparker', 'Judy Cannon', 'Greg Garner']);
+  assert.deepStrictEqual(r.sameSpelling, [['William Parker', 'williamparker']],
+    `same letters, so the same name twice: ${JSON.stringify(r.sameSpelling)}`);
+  assert.deepStrictEqual(r.sameSurname, [], 'and it is not also reported as a weaker match');
+
+  // The case an account name creates: no space to read a surname off.
+  const squashed = relatedNames(['Joseph Parker', 'williamparker']);
+  assert.deepStrictEqual(squashed.sameSurname, [['Joseph Parker', 'williamparker']],
+    `a squashed name matched by its tail: ${JSON.stringify(squashed.sameSurname)}`);
+
+  assert.deepStrictEqual(relatedNames(['Judy Cannon', 'Greg Garner']).sameSurname, [],
+    'unrelated names are left alone');
+  assert.deepStrictEqual(relatedNames(['Amy Lee', 'jilee']).sameSurname, [],
+    'and a surname too short to be evidence does not match by tail');
+});
+
+check('documents that share editing stamps are grouped, transitively', () => {
+  const r = (name, rsids) => ({ file: { name, path: `/x/${name}` }, rsids });
+  const groups = lineage([
+    r('draft.docx', ['AAAAAAAA', 'BBBBBBBB', 'CCCCCCCC']),
+    r('final.docx', ['BBBBBBBB', 'CCCCCCCC', 'DDDDDDDD']),
+    r('later.docx', ['DDDDDDDD', 'CCCCCCCC']),
+    r('unrelated.docx', ['11111111', '22222222']),
+    r('nothing.docx', []),
+  ]);
+  assert.strictEqual(groups.length, 1, `one group, got ${JSON.stringify(groups)}`);
+  assert.deepStrictEqual(groups[0].files, ['draft.docx', 'final.docx', 'later.docx'],
+    'everything linked directly or through another file');
+  assert.strictEqual(groups[0].shared, 2, 'and how much the closest pair have in common');
+
+  // One shared stamp is not enough. A house style copied between files puts a
+  // small number in common without the text having travelled.
+  const weak = lineage([r('a.docx', ['AAAAAAAA', 'BBBBBBBB']), r('b.docx', ['BBBBBBBB', 'ZZZZZZZZ'])]);
+  assert.deepStrictEqual(weak, [], 'a single stamp in common is not a claim');
+});
+
+check('the summary counts across files and keeps software out of the people', () => {
+  const reports = [
+    { file: { name: 'a.docx' }, people: [{ name: 'Ada Lovelace' }, { name: 'python-docx' }], emails: [], orgs: [], paths: [], producer: 'Microsoft Office Word', rsids: [] },
+    { file: { name: 'b.docx' }, people: [{ name: 'Ada Lovelace' }], emails: [{ address: 'ada@example.com' }], orgs: [], paths: [{ value: 'C:\\Users\\alovelace\\notes.docx' }], producer: 'Microsoft Office Word', rsids: [] },
+  ];
+  const s = aggregate(reports, { lockFiles: [{ owner: 'Ada Lovelace' }, { owner: 'Ada Lovelace' }] });
+  assert.strictEqual(s.files, 2, 'what was asked about');
+  assert.deepStrictEqual(s.people, [{ value: 'Ada Lovelace', count: 2 }],
+    `counted across both files, and the library is not a person: ${JSON.stringify(s.people)}`);
+  assert.deepStrictEqual(s.accounts, [{ value: 'alovelace', count: 1 }], 'the account name out of the path');
+  assert.deepStrictEqual(s.software, [{ value: 'Microsoft Office Word', count: 2 }], 'software counted too');
+  assert.strictEqual(s.lockFileCount, 2, 'and the lock files, which are not reports at all');
+  assert.deepStrictEqual(s.lockFiles, [{ value: 'Ada Lovelace', count: 2 }], 'named');
+});
+
+check('a folder reports the lock files left in it', () => {
+  fs.writeFileSync(nodePath.join(tree, '~$top.docx'), buildLock('Grace Hopper'));
+  const out = runCli([tree]);
+  assert(/Office lock file/.test(out.stdout), `said so: ${out.stdout}`);
+  assert(/Grace Hopper/.test(out.stdout), 'and named who');
+  assert(!/~\$top\.docx\s/.test(out.stdout.split('ACROSS')[0]), 'without listing it as a document');
 });
 
 check('bad arguments are refused rather than guessed at', () => {

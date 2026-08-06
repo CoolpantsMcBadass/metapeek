@@ -14,6 +14,8 @@ const path = require('path');
 const { analyze, READABLE_EXT } = require('../lib/analyze');
 const { readResilient, describeReadError, isEvicted } = require('../lib/readfile');
 const { SEV } = require('../lib/report');
+const { aggregate } = require('../lib/aggregate');
+const lock = require('../lib/lockfile');
 
 const USAGE = `metapeek — see what a document remembers
 
@@ -81,9 +83,9 @@ const BUNDLE_EXT = new Set([
 ]);
 
 // Word writes a lock file beside an open document: same name behind "~$",
-// 162 bytes of owner name. It is not the document and reporting on it as one
-// is noise, which a folder of drafts produces a lot of.
-const isLockFile = (name) => name.startsWith('~$');
+// 162 bytes of owner name. It is not the document, so it is kept out of the
+// table, but it is not nothing either, and what it names goes in the summary.
+const isLockFile = lock.isLockName;
 
 // Everything worth reading under the paths given, files kept as given and
 // folders walked. Sorted so a run over the same folder reads the same way
@@ -99,6 +101,7 @@ const isLockFile = (name) => name.startsWith('~$');
 function collectFiles(inputs, { all = false, download = false } = {}) {
   const files = [];
   const missing = [];
+  const lockFiles = [];
   const evicted = [];
 
   const walk = (dir) => {
@@ -111,7 +114,15 @@ function collectFiles(inputs, { all = false, download = false } = {}) {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const e of entries) {
-      if (e.name.startsWith('.') || isLockFile(e.name)) continue;
+      if (isLockFile(e.name)) {
+        // Read for the name inside rather than analysed as a document.
+        try {
+          const owner = lock.ownerName(fs.readFileSync(path.join(dir, e.name)));
+          lockFiles.push({ name: e.name, owner, of: lock.documentSuffix(e.name) });
+        } catch { /* a lock file we cannot read says nothing */ }
+        continue;
+      }
+      if (e.name.startsWith('.')) continue;
       const full = path.join(dir, e.name);
       const ext = path.extname(e.name).slice(1).toLowerCase();
       if (e.isDirectory()) {
@@ -141,7 +152,7 @@ function collectFiles(inputs, { all = false, download = false } = {}) {
     if (stat.isDirectory()) walk(input);
     else files.push(input);
   }
-  return { files, missing, evicted };
+  return { files, missing, lockFiles, evicted };
 }
 
 async function readFile(file) {
@@ -258,6 +269,79 @@ function printTable(rows, base) {
   console.log(`\n  ${ranked.length} file${ranked.length === 1 ? '' : 's'} read, ${interesting.length} with something to report${quiet ? `, ${quiet} with nothing` : ''}.`);
 }
 
+// "a and b", "a, b and c". Joining three things with "and" twice reads as a
+// mistake.
+function sentenceList(items) {
+  if (items.length <= 1) return items[0] || '';
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+// A count beside a value only earns its place when the counts differ. "19
+// Joseph Parker, 6 William Parker" is the finding; "1 x, 1 y, 1 z" is a list
+// with noise in it.
+function listOf(entries, limit = 6) {
+  const varied = entries.some((e) => e.count > 1);
+  const shown = entries.slice(0, limit)
+    .map((e) => (varied && e.count > 1 ? `${e.value} (${e.count})` : e.value))
+    .join(', ');
+  const rest = entries.length - Math.min(limit, entries.length);
+  return rest > 0 ? `${shown}, and ${rest} more` : shown;
+}
+
+// What the set says that no one file in it does.
+function printAcross(summary) {
+  const lines = [];
+  const add = (label, entries) => {
+    if (entries.length) lines.push([label, listOf(entries)]);
+  };
+  add('People', summary.people);
+  add('Account names', summary.accounts);
+  add('Email addresses', summary.emails);
+  add('Organisations', summary.orgs);
+  add('Servers', summary.shares);
+  add('Software', summary.software);
+
+  if (!lines.length && !summary.lineage.length && !summary.lockFileCount) return;
+
+  console.log('\n  ACROSS THESE FILES');
+  const width = Math.max(...lines.map(([l]) => l.length), 14);
+  for (const [label, value] of lines) console.log(`  ${label.padEnd(width)}  ${value}`);
+
+  // The findings that only exist for a set of files. Each is explained once
+  // and then listed: a folder of two thousand files turns up a dozen of these,
+  // and repeating the reasoning under every one buries them.
+  const groups = (list, limit = 6) => {
+    list.slice(0, limit).forEach((g) => console.log(`    ${sentenceList(g)}`));
+    if (list.length > limit) console.log(`    and ${list.length - limit} more`);
+  };
+
+  if (summary.related.sameSpelling.length) {
+    console.log('\n  The same name written more than one way. Publishing under either attaches');
+    console.log('  it to every file carrying the other:');
+    groups(summary.related.sameSpelling);
+  }
+  if (summary.related.sameSurname.length) {
+    console.log('\n  These share a surname, which is worth a look rather than a conclusion: one');
+    console.log('  person using two given names, or two people:');
+    groups(summary.related.sameSurname);
+  }
+  if (summary.lineage.length) {
+    console.log('\n  Word stamps each editing session and the stamps travel with text that is');
+    console.log('  copied, so files holding the same ones have content in common:');
+    for (const group of summary.lineage.slice(0, 6)) {
+      console.log(`    ${group.files.slice(0, 4).join(', ')}${group.files.length > 4 ? `, and ${group.files.length - 4} more` : ''}  (${group.shared} shared)`);
+    }
+    if (summary.lineage.length > 6) console.log(`    and ${summary.lineage.length - 6} more groups`);
+  }
+  if (summary.lockFileCount) {
+    const who = summary.lockFiles.length ? listOf(summary.lockFiles) : 'nobody it would name';
+    console.log(`\n  ${summary.lockFileCount} Office lock file${summary.lockFileCount === 1 ? '' : 's'} here, naming ${who}.`);
+    console.log('  These are not documents. Each one is a file whose whole content is the');
+    console.log('  name of whoever had the document open, left behind by a crash or a');
+    console.log('  force quit, and they get sent on with the folder without being noticed.');
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.error) {
@@ -271,7 +355,7 @@ async function main() {
   }
 
   const bar = LEVELS[opts.failOn] ?? null;
-  const { files, missing, evicted } = collectFiles(opts.files, { all: opts.all, download: opts.download });
+  const { files, missing, lockFiles, evicted } = collectFiles(opts.files, { all: opts.all, download: opts.download });
   missing.forEach((m) => console.error(`cannot read ${m}`));
   if (evicted.length && !opts.json) {
     console.error(`${evicted.length} file${evicted.length === 1 ? ' is' : 's are'} in iCloud and not on this Mac, so ${evicted.length === 1 ? 'it was' : 'they were'} skipped. --download reads them anyway.`);
@@ -322,11 +406,20 @@ async function main() {
   }
 
   if (asTable && rows.length) printTable(rows, base);
+  if (asTable) printAcross(aggregate(reports, { lockFiles }));
 
   // A single document for the whole run, so a wrapper can parse the output of
   // one invocation. Printing a report per file gave a stream of JSON objects
   // that no parser will accept.
-  if (opts.json) console.log(JSON.stringify(reports, null, 2));
+  //
+  // The same shape whatever was asked for, including for one file. A consumer
+  // that has to test whether it received an array or an object before it can
+  // read either is being made to do the work this is supposed to save.
+  // "across" rides alongside rather than inside, because it describes the set
+  // and the reports describe the files.
+  if (opts.json) {
+    console.log(JSON.stringify({ files: reports, across: aggregate(reports, { lockFiles }) }, null, 2));
+  }
 
   if (unreadable) return 2;
   return tripped ? 1 : 0;

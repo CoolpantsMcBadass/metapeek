@@ -248,6 +248,30 @@ doing it to a tree is not. Pointing this at a Desktop found 315 evicted files,
 which turned a scan into most of a gigabyte of downloads nobody asked for.
 `--download` reads them anyway.
 
+### What a set of files says
+
+After the table comes what no single report can tell you: every name, account,
+address, organisation, server and piece of software across the whole set, with
+counts. Two findings only exist here.
+
+**The same person, written more than one way.** One file saying "William
+Parker" is a name. Nineteen files saying "Joseph Parker" and six saying
+"William Parker" is the fact that those are one person, which matters to
+anybody publishing under one of the two and not the other. Names that reduce
+to the same letters are reported as certain; a shared surname is offered as a
+question, because two people called Parker are common.
+
+**Documents with content in common.** Word stamps each editing session with a
+random id and leaves the table in the file, and the stamps travel with text
+that is copied between documents. Files holding several of the same ones are
+grouped. This finds shared ancestry that a matching `rsidRoot` misses, because
+`rsidRoot` only says which document a file was started from.
+
+**Office lock files** are reported too. A `~$` file is not a document: it is a
+file whose entire content is the name of whoever had the document open, left
+behind by a crash or a force quit, and it gets sent on with a folder without
+anyone noticing. It can name somebody other than the sender.
+
 ## Development
 
 ```
