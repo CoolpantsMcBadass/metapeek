@@ -11,32 +11,39 @@
 
 const fs = require('fs');
 const path = require('path');
-const { analyze } = require('../lib/analyze');
-const { readResilient, describeReadError } = require('../lib/readfile');
+const { analyze, READABLE_EXT } = require('../lib/analyze');
+const { readResilient, describeReadError, isEvicted } = require('../lib/readfile');
 const { SEV } = require('../lib/report');
 
 const USAGE = `metapeek — see what a document remembers
 
-  metapeek <file> [more files] [options]
+  metapeek <file or folder> [more] [options]
 
   --fail-on <level>  exit 1 if any finding is this severe or worse.
                      one of: high, medium, low, any
   --json             print one JSON array for the whole run, nothing else
   --quiet            print only files that have findings, one line each
+  --full             print the whole report for every file, never the table
+  --all              open every file in a folder, not only readable formats
+  --download         fetch files that iCloud has evicted, instead of skipping
   --help             this
 
-Exit codes: 0 nothing to report, 1 findings at or above --fail-on,
-2 a file could not be read or the arguments made no sense.`;
+A folder is walked. One file prints its report; several print a table,
+worst first. Exit codes: 0 nothing to report, 1 findings at or above
+--fail-on, 2 a file could not be read or the arguments made no sense.`;
 
 const LEVELS = { high: SEV.high, medium: SEV.medium, low: SEV.low, any: SEV.info };
 
 function parseArgs(argv) {
-  const opts = { files: [], json: false, quiet: false, help: false, failOn: null };
+  const opts = { files: [], json: false, quiet: false, help: false, failOn: null, full: false, all: false, download: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--quiet' || a === '-q') opts.quiet = true;
+    else if (a === '--full') opts.full = true;
+    else if (a === '--all') opts.all = true;
+    else if (a === '--download') opts.download = true;
     else if (a === '--fail-on') opts.failOn = argv[++i];
     else if (a.startsWith('--fail-on=')) opts.failOn = a.slice('--fail-on='.length);
     else if (a.startsWith('-')) return { error: `unknown option: ${a}` };
@@ -59,14 +66,87 @@ function worstSeverity(report) {
   return allFindings(report).reduce((n, f) => Math.max(n, SEV[f.severity] ?? 0), -1);
 }
 
+// Folders that are never documents, and would otherwise take far longer to
+// walk than the documents beside them.
+const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', 'dist', 'out', 'build']);
+
+// On macOS a document is not always a file. Keynote, Pages and Numbers can
+// each save as a bundle: a folder the Finder draws as one icon. Walking into
+// one turns a single presentation into sixty rows of its own placeholder art,
+// which is the opposite of what reading a folder is for. Treated as one item
+// and skipped, because nothing here can read one yet.
+const BUNDLE_EXT = new Set([
+  'key', 'pages', 'numbers', 'app', 'rtfd', 'band', 'photoslibrary',
+  'fcpbundle', 'imovielibrary', 'sparsebundle', 'framework', 'bundle', 'download',
+]);
+
+// Word writes a lock file beside an open document: same name behind "~$",
+// 162 bytes of owner name. It is not the document and reporting on it as one
+// is noise, which a folder of drafts produces a lot of.
+const isLockFile = (name) => name.startsWith('~$');
+
+// Everything worth reading under the paths given, files kept as given and
+// folders walked. Sorted so a run over the same folder reads the same way
+// twice.
+//
+// Under "Optimize Mac Storage" a file that has not been opened in a while is
+// evicted: the name stays on disk and the contents live only in iCloud, and
+// reading one fetches it back. That is right for a file somebody asked for by
+// name, and wrong for a folder: pointing this at ~/Desktop found 315 evicted
+// files, so a scan that looked like reading turned into a download of most of
+// a gigabyte nobody asked for. Walked files that are not here are counted and
+// skipped, and --download says to fetch them after all.
+function collectFiles(inputs, { all = false, download = false } = {}) {
+  const files = [];
+  const missing = [];
+  const evicted = [];
+
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      missing.push(dir);
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (e.name.startsWith('.') || isLockFile(e.name)) continue;
+      const full = path.join(dir, e.name);
+      const ext = path.extname(e.name).slice(1).toLowerCase();
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name) && !BUNDLE_EXT.has(ext)) walk(full);
+      } else if (e.isFile() && (all || READABLE_EXT.has(ext))) {
+        let stat = null;
+        try { stat = fs.statSync(full); } catch { /* let the read report it */ }
+        if (stat && !download && isEvicted(stat)) evicted.push(full);
+        else files.push(full);
+      }
+    }
+  };
+
+  for (const input of inputs) {
+    let stat;
+    try {
+      stat = fs.statSync(input);
+    } catch {
+      // Named directly and not there: that is an error, unlike a file inside
+      // a folder that merely did not match the filter.
+      missing.push(input);
+      continue;
+    }
+    // A file named on the command line is read whatever it is called. The
+    // filter exists to keep a folder walk sane, not to refuse a direct
+    // instruction.
+    if (stat.isDirectory()) walk(input);
+    else files.push(input);
+  }
+  return { files, missing, evicted };
+}
+
 async function readFile(file) {
   let stat = null;
   try { stat = fs.statSync(file); } catch { /* reported by the read below */ }
-  if (stat && stat.isDirectory()) {
-    const err = new Error(`${file} is a folder`);
-    err.code = 'EISDIR';
-    throw err;
-  }
   // Files on this Mac's Desktop and Documents may be evicted to iCloud, where
   // reading one has to wait for a download. main.js goes through the same
   // reader for the same reason.
@@ -130,6 +210,54 @@ function printBrief(report) {
   console.log(`${report.file.name}: ${worst.severity} ${worst.title}`);
 }
 
+const SEVERITY_NAME = ['info', 'low', 'medium', 'high'];
+
+// A folder at a glance, worst first. The point of reading a folder at all is
+// to find the two files that need attention among the forty that do not, so
+// the order is the answer and the rest is supporting detail.
+function printTable(rows, base) {
+  const ranked = rows.slice().sort((a, b) => {
+    const bySeverity = b.worst - a.worst;
+    if (bySeverity) return bySeverity;
+    const byCount = b.count - a.count;
+    if (byCount) return byCount;
+    return a.path.localeCompare(b.path);
+  });
+
+  // Only the files with something to say. A folder of eighty photographs has
+  // seventy-six that are fine, and listing them buries the four that are not.
+  // The count below still accounts for every file read, and --json keeps them
+  // all for anything that wants the whole set.
+  const interesting = ranked.filter((r) => r.count > 0);
+  if (!interesting.length) {
+    console.log(`\n  ${ranked.length} file${ranked.length === 1 ? '' : 's'} read, nothing to report in any of them.`);
+    return;
+  }
+
+  const shown = interesting.map((r) => ({
+    worst: r.worst >= 0 ? SEVERITY_NAME[r.worst] : '',
+    count: r.count ? String(r.count) : '',
+    // Relative to the folder asked about, so the column stays readable and
+    // the part that differs between files is the part you can see.
+    name: base ? path.relative(base, r.path) || path.basename(r.path) : r.path,
+    headline: r.headline || '',
+  }));
+
+  const w = (key, min) => Math.max(min, ...shown.map((s) => s[key].length));
+  const wWorst = w('worst', 6);
+  const wCount = w('count', 5);
+  const wName = Math.min(w('name', 4), 52);
+
+  console.log(`\n  ${'WORST'.padEnd(wWorst)}  ${'FOUND'.padStart(wCount)}  ${'FILE'.padEnd(wName)}  WHAT STANDS OUT`);
+  for (const s of shown) {
+    const name = s.name.length > wName ? `…${s.name.slice(-(wName - 1))}` : s.name.padEnd(wName);
+    console.log(`  ${s.worst.padEnd(wWorst)}  ${s.count.padStart(wCount)}  ${name}  ${s.headline}`);
+  }
+
+  const quiet = ranked.length - interesting.length;
+  console.log(`\n  ${ranked.length} file${ranked.length === 1 ? '' : 's'} read, ${interesting.length} with something to report${quiet ? `, ${quiet} with nothing` : ''}.`);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.error) {
@@ -143,11 +271,31 @@ async function main() {
   }
 
   const bar = LEVELS[opts.failOn] ?? null;
+  const { files, missing, evicted } = collectFiles(opts.files, { all: opts.all, download: opts.download });
+  missing.forEach((m) => console.error(`cannot read ${m}`));
+  if (evicted.length && !opts.json) {
+    console.error(`${evicted.length} file${evicted.length === 1 ? ' is' : 's are'} in iCloud and not on this Mac, so ${evicted.length === 1 ? 'it was' : 'they were'} skipped. --download reads them anyway.`);
+  }
+
+  if (!files.length) {
+    if (!missing.length) console.error('Nothing readable in what you gave me. --all opens everything.');
+    return 2;
+  }
+
+  // A folder, or several files, is a list to triage; one file is a thing to
+  // read. --full overrules that, and --quiet and --json have their own shapes.
+  const asTable = !opts.json && !opts.quiet && !opts.full && files.length > 1;
+  // Paths in the table read better against the folder that was asked about.
+  const base = opts.files.length === 1 && fs.existsSync(opts.files[0]) && fs.statSync(opts.files[0]).isDirectory()
+    ? opts.files[0]
+    : null;
+
   const reports = [];
-  let unreadable = 0;
+  const rows = [];
+  let unreadable = missing.length;
   let tripped = 0;
 
-  for (const file of opts.files) {
+  for (const file of files) {
     let report;
     try {
       report = await readFile(file);
@@ -162,12 +310,18 @@ async function main() {
     if (bar != null && worst >= bar) tripped++;
 
     if (opts.json) continue;
-    if (opts.quiet) {
+    if (asTable) {
+      const found = allFindings(report);
+      const top = found.slice().sort((a, b) => SEV[b.severity] - SEV[a.severity])[0];
+      rows.push({ path: file, worst, count: found.length, headline: top ? top.title : '' });
+    } else if (opts.quiet) {
       if (worst >= 0) printBrief(report);
     } else {
       printReport(report);
     }
   }
+
+  if (asTable && rows.length) printTable(rows, base);
 
   // A single document for the whole run, so a wrapper can parse the output of
   // one invocation. Printing a report per file gave a stream of JSON objects

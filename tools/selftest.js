@@ -1544,6 +1544,65 @@ check('a file that cannot be read is reported without ending the run', () => {
   assert(out.stderr.length > 0, 'and the failure was said out loud, on stderr');
 });
 
+// A folder full of the things that are not documents but look like them to a
+// naive walk. Each one cost a real run something: the Keynote bundle turned
+// one presentation into sixty rows of its own placeholder art, and a folder
+// of drafts is full of Word's ~$ lock files.
+const tree = nodePath.join(cliDir, 'tree');
+const mk = (rel, data) => {
+  const full = nodePath.join(tree, rel);
+  fs.mkdirSync(nodePath.dirname(full), { recursive: true });
+  fs.writeFileSync(full, data);
+};
+const named = () => buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' });
+mk('top.docx', named());
+mk('sub/nested.docx', named());
+mk('~$top.docx', Buffer.alloc(162));
+mk('.hidden.docx', named());
+mk('notes.txt', Buffer.from('nothing here'));
+mk('node_modules/dependency.docx', named());
+mk('deck.key/Data/slide.docx', named());
+mk('Archive.pages/index.docx', named());
+
+const readNames = (args) => {
+  const out = runCli([...args, '--json']);
+  return JSON.parse(out.stdout).map((r) => r.file.name).sort();
+};
+
+check('a folder is walked, and the noise beside the documents is left alone', () => {
+  const names = readNames([tree]);
+  assert.deepStrictEqual(names, ['nested.docx', 'top.docx'],
+    `walked the folder and nothing else, got ${JSON.stringify(names)}`);
+});
+
+// Keynote, Pages and Numbers can each save as a folder that the Finder draws
+// as a single icon. Walking into one reports its innards as though they were
+// documents in their own right.
+check('a document saved as a bundle is one item, not a folder to rummage in', () => {
+  const names = readNames([tree]);
+  assert(!names.includes('slide.docx'), 'did not walk into the Keynote bundle');
+  assert(!names.includes('index.docx'), 'nor into the Pages bundle');
+});
+
+check('--all opens what the filter skips, and a named file is always read', () => {
+  assert(readNames([tree, '--all']).includes('notes.txt'), '--all takes everything in the walk');
+  // Naming a file is an instruction, not a suggestion: the extension filter
+  // exists to keep a folder walk sane, not to refuse what was asked for.
+  const direct = readNames([nodePath.join(tree, 'notes.txt')]);
+  assert.deepStrictEqual(direct, ['notes.txt'], `a file named outright is read: ${JSON.stringify(direct)}`);
+});
+
+check('the table puts the worst first and says what stands out', () => {
+  const out = runCli([tree]);
+  assert.strictEqual(out.code, 0, `ran: ${out.stderr}`);
+  assert(/WORST\s+FOUND\s+FILE\s+WHAT STANDS OUT/.test(out.stdout), `a table, got:\n${out.stdout}`);
+  assert(/high/.test(out.stdout), 'with the severity named');
+  assert(/2 files read, 2 with something to report/.test(out.stdout), `and a count: ${out.stdout}`);
+  // One file is a thing to read, not a list to triage.
+  const single = runCli([nodePath.join(tree, 'top.docx')]);
+  assert(!/WHAT STANDS OUT/.test(single.stdout), 'a single file prints its report instead');
+});
+
 check('bad arguments are refused rather than guessed at', () => {
   assert.strictEqual(runCli([namedFile, '--fail-on', 'urgent']).code, 2, 'an invented severity');
   assert.strictEqual(runCli([namedFile, '--wat']).code, 2, 'an unknown option');

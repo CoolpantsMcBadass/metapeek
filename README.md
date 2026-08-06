@@ -229,6 +229,25 @@ node bin/metapeek.js *.docx --json         # one JSON array for the whole run
 node bin/metapeek.js draft.docx --fail-on high --quiet
 ```
 
+Give it a folder and it walks the tree and prints one row per file that has
+something to report, worst first, with the finding that stands out. Files with
+nothing are counted rather than listed, because a folder of eighty photographs
+has seventy-six that are fine and listing them buries the four that are not.
+`--json` still carries every file. `--full` prints whole reports instead of the
+table, and `--all` opens files whose extension is not a format MetaPeek reads.
+
+The walk skips what is not a document: hidden files, `node_modules` and
+friends, and **document bundles**. That last one matters on a Mac, where
+Keynote, Pages and Numbers can each save as a folder the Finder draws as a
+single icon; walking into one turns a presentation into sixty rows of its own
+placeholder art.
+
+Files that iCloud has evicted are counted and skipped rather than fetched.
+Reading one file somebody asked for by name is worth waiting for a download;
+doing it to a tree is not. Pointing this at a Desktop found 315 evicted files,
+which turned a scan into most of a gigabyte of downloads nobody asked for.
+`--download` reads them anyway.
+
 ## Development
 
 ```
