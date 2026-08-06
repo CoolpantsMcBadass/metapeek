@@ -83,6 +83,7 @@ class Report {
     this.origin = [];              // how the file was made: { severity, title, detail }
     this.tools = [];               // add-ins and helpers: { name, kind, detail, source }
     this.notes = [];               // neutral observations
+    this.contents = [];            // reports on the documents inside an archive
     this.scrub = { supported: false, reason: null, actions: [] };
     this.errors = [];
   }
@@ -3580,7 +3581,7 @@ function analyze(buf, meta) {
   }
 
   try {
-    route(buf, ext, report);
+    route(buf, ext, report, meta);
   } catch (err) {
     report.errors.push(`Could not finish reading this file: ${err.message}`);
   }
@@ -3590,7 +3591,7 @@ function analyze(buf, meta) {
   return report;
 }
 
-function route(buf, ext, report) {
+function route(buf, ext, report, meta) {
   const isZip = buf.length > 4 && buf.readUInt32LE(0) === 0x04034b50;
 
   if (isZip) {
@@ -3599,7 +3600,7 @@ function route(buf, ext, report) {
     const names = z.names();
     if (names.some((n) => n.startsWith('docProps/')) || OOXML_EXT.has(ext)) return ooxml.parse(z, report);
     if (z.has('meta.xml') || ODF_EXT.has(ext)) return odf.parse(z, report);
-    return genericZip(z, report);
+    return genericZip(z, report, meta);
   }
   if (ole.isOle(buf)) return ole.parse(buf, report);
   if (buf.subarray(0, 5).toString('latin1') === '%PDF-' || ext === 'pdf') return pdf.parse(buf, report);
@@ -3682,7 +3683,18 @@ function imageFile(buf, report) {
   return report;
 }
 
-function genericZip(z, report) {
+// An archive is the unit that gets sent. Listing the names inside it and
+// stopping there put the one moment nobody checks out of reach: the documents
+// are already handled, so the zip feels handled too.
+//
+// Limits, because an archive is also the shape a hostile file takes. Depth
+// stops a zip of zips, and the two budgets stop a small file that expands to
+// fill the machine.
+const NEST_MAX_DEPTH = 3;
+const NEST_MAX_FILES = 200;
+const NEST_MAX_BYTES = 256 * 1024 * 1024;
+
+function genericZip(z, report, meta = {}) {
   report.formatFamily = 'zip';
   report.format = 'Zip archive';
   const stamps = z.entries.map((e) => e.utcModified || e.modified).filter(Boolean);
@@ -3694,8 +3706,72 @@ function genericZip(z, report) {
     report.time('Oldest item inside', new Date(Math.min(...stamps.map(Number))), 'ZIP directory');
     report.time('Newest item inside', new Date(Math.max(...stamps.map(Number))), 'ZIP directory');
   }
-  report.note('This is a plain zip archive. MetaPeek can read the timestamps of everything inside it, but there is no document metadata to report.');
+
+  readInside(z, report, meta);
+  if (!report.contents.length) {
+    report.note('This is a plain zip archive. MetaPeek can read the timestamps of everything inside it, but nothing in it is a document it can read.');
+  }
   return report;
+}
+
+// Each document inside, read as a document. The reports are kept whole rather
+// than folded into this one: the archive has no author of its own, and saying
+// it does would be a lie. What it does have is whatever its contents give
+// away, and that is said below.
+function readInside(z, report, meta) {
+  const depth = meta.depth || 0;
+  if (depth >= NEST_MAX_DEPTH) return;
+
+  // Shared across the whole nest, so a zip of zips cannot spend the budget
+  // once per level.
+  const budget = meta.budget || { files: NEST_MAX_FILES, bytes: NEST_MAX_BYTES };
+
+  for (const entry of z.entries) {
+    if (budget.files <= 0 || budget.bytes <= 0) { report.nestTruncated = true; break; }
+    const name = entry.name;
+    // Directory entries, and the metadata a Mac scatters through a zip it
+    // makes, which is not what anybody meant to send.
+    if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.split('/').pop().startsWith('.')) continue;
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    if (!READABLE_EXT.has(ext) || name === ext) continue;
+    if ((entry.size || 0) > budget.bytes) { report.nestTruncated = true; continue; }
+
+    const data = z.readEntry(entry);
+    if (!data) continue;
+    budget.files -= 1;
+    budget.bytes -= data.length;
+
+    const inner = analyze(data, {
+      name: name.split('/').pop(),
+      path: null,
+      depth: depth + 1,
+      budget,
+    });
+    inner.insideAt = name;
+    report.contents.push(inner);
+  }
+
+  summariseContents(report);
+}
+
+// The archive gives away whatever its documents give away.
+function summariseContents(report) {
+  if (!report.contents.length) return;
+  const carrying = report.contents.filter((c) => c.leaks.some((l) => l.severity === 'high' || l.severity === 'medium'));
+  const total = report.contents.length;
+  report.note(`${total} document${total === 1 ? '' : 's'} inside ${total === 1 ? 'was' : 'were'} read as ${total === 1 ? 'a document' : 'documents'} in their own right.`);
+  if (report.nestTruncated) {
+    report.note('Not everything inside was opened: the archive is larger or more deeply nested than this will read into.');
+  }
+  if (!carrying.length) return;
+
+  const worst = carrying.some((c) => c.leaks.some((l) => l.severity === 'high')) ? 'high' : 'medium';
+  const names = carrying.slice(0, 4).map((c) => c.insideAt);
+  report.leak(worst,
+    `${carrying.length} of the ${total} documents in this archive carry something revealing`,
+    `${names.join(', ')}${carrying.length > names.length ? `, and ${carrying.length - names.length} more` : ''}. An archive is the unit that gets sent, and once the documents are inside it nobody opens them again to look.`,
+    'files inside the archive',
+    'Clean them before zipping, rather than cleaning the zip.');
 }
 
 function plainFile(buf, report) {
@@ -4122,8 +4198,20 @@ function summarize(report, created, modified) {
   const named = report.people.filter((p) => looksIdentifying(p.name));
 
   // Sentence 1: who and what.
+  //
+  // An archive has no author of its own, so reading its empty author field
+  // out loud says "no personal name is recorded" over the top of four
+  // documents inside that are full of them. What it holds is the answer.
   const noun = kindNoun(report);
-  if (named.length === 1) {
+  if (report.contents.length) {
+    const inside = [...new Set(report.contents.flatMap((c) => c.people.filter((p) => looksIdentifying(p.name)).map((p) => p.name)))];
+    if (inside.length) {
+      const shown = inside.slice(0, 3).join(', ');
+      out.push(`The documents inside name ${inside.length === 1 ? 'one person' : `${inside.length} people`}: ${shown}${inside.length > 3 ? `, and ${inside.length - 3} more` : ''}.`);
+    } else {
+      out.push('No personal name is recorded in any of the documents inside.');
+    }
+  } else if (named.length === 1) {
     out.push(`One name is attached to this ${noun}: ${named[0].name}, ${named[0].roles.join(' and ').toLowerCase()}.`);
   } else if (named.length > 1) {
     out.push(`This ${noun} has passed through ${named.length} pairs of hands: ${named.map((p) => p.name).join(', ')}.`);
@@ -4240,8 +4328,11 @@ function kindNoun(report) {
 // on what to bother reading: anything here is a format with metadata to find.
 // Kept beside the sets it is built from so the two cannot drift.
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'webp']);
+// "zip" is here because an archive is now opened and the documents in it are
+// read, so a zip sitting in a folder is worth as much attention as a loose
+// document. It is also how an archive inside an archive gets followed.
 const READABLE_EXT = new Set([
-  ...OOXML_EXT, ...ODF_EXT, ...OLE_EXT, ...IMAGE_EXT, 'pdf', 'rtf',
+  ...OOXML_EXT, ...ODF_EXT, ...OLE_EXT, ...IMAGE_EXT, 'pdf', 'rtf', 'zip',
 ]);
 
 module.exports = { analyze, humanDuration, READABLE_EXT };

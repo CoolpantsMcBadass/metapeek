@@ -1491,6 +1491,71 @@ check('a zip that is not an Office file is described as an archive', () => {
   const buf = zip.write([{ name: 'notes.txt', data: Buffer.from('hello') }]);
   const r = analyze(buf, { name: 'stuff.zip' });
   assert(/archive/i.test(r.format), `format was ${r.format}`);
+  assert.deepStrictEqual(r.contents, [], 'and nothing inside it was a document');
+});
+
+// The archive is the unit that gets sent. Listing the names inside and
+// stopping there put the one moment nobody checks out of reach: the documents
+// are already dealt with, so the zip feels dealt with too.
+console.log('\nArchives');
+
+check('the documents inside an archive are read as documents', () => {
+  const inner = buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' });
+  const buf = zip.write([
+    { name: 'report.docx', data: inner },
+    { name: 'notes/second.docx', data: inner },
+    { name: 'readme.txt', data: Buffer.from('not a document') },
+  ]);
+  const r = analyze(buf, { name: 'to-send.zip' });
+
+  assert.strictEqual(r.contents.length, 2, `only the documents, got ${r.contents.map((c) => c.insideAt)}`);
+  assert.strictEqual(r.contents[0].insideAt, 'report.docx', 'each knows where it sat');
+  assert(r.contents[0].people.some((p) => p.name === 'Ada Lovelace'), 'and was parsed properly');
+  // The archive has no author of its own, so its summary has to speak about
+  // what it holds rather than reading an empty field out loud.
+  assert(/documents inside name/i.test(r.summary.join(' ')), `summary speaks for the contents: ${r.summary.join(' ')}`);
+  assert(r.leaks.some((l) => /documents in this archive carry/i.test(l.title)), 'and the exposure is rolled up');
+});
+
+check('the things a zip carries that nobody meant to send are skipped', () => {
+  const inner = buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' });
+  const buf = zip.write([
+    { name: 'real.docx', data: inner },
+    { name: '__MACOSX/._real.docx', data: inner },
+    { name: '.hidden.docx', data: inner },
+    { name: 'folder/', data: Buffer.alloc(0) },
+  ]);
+  const r = analyze(buf, { name: 'mac.zip' });
+  assert.deepStrictEqual(r.contents.map((c) => c.insideAt), ['real.docx'],
+    `the Mac's own leavings and the dotfiles stay out: ${JSON.stringify(r.contents.map((c) => c.insideAt))}`);
+});
+
+// A zip of zips is both a real way to send things and the shape a hostile
+// file takes, so it is followed but not indefinitely.
+check('an archive inside an archive is followed, and not for ever', () => {
+  const doc = buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' });
+  const one = zip.write([{ name: 'deep.docx', data: doc }]);
+  const two = zip.write([{ name: 'one.zip', data: one }]);
+  const three = zip.write([{ name: 'two.zip', data: two }]);
+
+  const r = analyze(two, { name: 'two.zip' });
+  assert.strictEqual(r.contents.length, 1, 'the zip inside');
+  assert.strictEqual(r.contents[0].contents.length, 1, 'and the document inside that');
+  assert.strictEqual(r.contents[0].contents[0].insideAt, 'deep.docx', 'read as a document');
+
+  // Deeper than the limit: it stops rather than following, and says nothing
+  // it cannot support.
+  const deep = analyze(three, { name: 'three.zip' });
+  let level = deep;
+  let depth = 0;
+  while (level.contents.length) { level = level.contents[0]; depth++; }
+  assert(depth <= 3, `stopped descending, went ${depth} deep`);
+});
+
+check('an Office file is not treated as an archive of its own parts', () => {
+  const r = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }), { name: 'letter.docx' });
+  assert.deepStrictEqual(r.contents, [], 'a .docx is a document, not a zip full of XML');
+  assert(/Word document/i.test(r.format), `and is described as one: ${r.format}`);
 });
 
 console.log('\nCommand line');
@@ -1683,6 +1748,19 @@ check('the summary counts across files and keeps software out of the people', ()
   assert.deepStrictEqual(s.software, [{ value: 'Microsoft Office Word', count: 2 }], 'software counted too');
   assert.strictEqual(s.lockFileCount, 2, 'and the lock files, which are not reports at all');
   assert.deepStrictEqual(s.lockFiles, [{ value: 'Ada Lovelace', count: 2 }], 'named');
+});
+
+// A document in a zip is still a document in the folder. "Who appears across
+// these files" does not mean "except the ones in the archive".
+check('the summary counts the documents inside an archive too', () => {
+  const doc = buildDocx({ creator: 'Grace Hopper', lastBy: 'Grace Hopper' });
+  const archive = analyze(zip.write([{ name: 'inner.docx', data: doc }]), { name: 'bundle.zip' });
+  const loose = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }), { name: 'loose.docx' });
+  const s = aggregate([archive, loose]);
+  assert.strictEqual(s.files, 2, 'two files were asked about');
+  assert.strictEqual(s.documents, 3, 'and three documents were found in them');
+  assert.deepStrictEqual(s.people.map((p) => p.value).sort(), ['Ada Lovelace', 'Grace Hopper'],
+    `including the one inside the archive: ${JSON.stringify(s.people)}`);
 });
 
 check('a folder reports the lock files left in it', () => {

@@ -272,6 +272,37 @@ file whose entire content is the name of whoever had the document open, left
 behind by a crash or a force quit, and it gets sent on with a folder without
 anyone noticing. It can name somebody other than the sender.
 
+## Archives
+
+Drop a zip in and the documents inside it are read as documents, each with its
+own report, and what they give away is reported as what the archive gives away.
+
+The archive is the unit that actually gets sent. Listing the names inside and
+stopping there put the one moment nobody checks out of reach: the documents
+were dealt with before they went in, so the zip feels dealt with too. An
+archive has no author of its own, so it does not claim one; its summary speaks
+for what it holds.
+
+A zip inside a zip is followed, because that is a real way to send things and
+also the shape a hostile file takes. Three levels deep, two hundred documents,
+and 256 MB of expansion, shared across the whole nest so a zip of zips cannot
+spend the budget once per level. A 598 KB archive declaring 600 MB inside stops
+after five and says it stopped. `__MACOSX` entries and dotfiles are skipped,
+since nobody meant to send those either.
+
+Office and OpenDocument files are zips too, and are not treated this way: a
+`.docx` is a document, not an archive of its own XML.
+
+`--fail-on high|medium|low|any` exits 1 when a file carries a finding that
+severe or worse, which makes it usable as a pre-commit hook or a CI step:
+something that refuses to let a document carrying a name, an address or an
+editing history into a repository that is about to be public. `--quiet` prints
+one line per file that has findings and nothing for the files that do not.
+
+Exit codes are 0 for nothing to report, 1 for findings at or above `--fail-on`,
+and 2 if a file could not be read. A file that cannot be read is reported and
+the rest of the run continues, so one bad path does not decide the outcome.
+
 ## Development
 
 ```
