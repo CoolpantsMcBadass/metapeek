@@ -218,13 +218,22 @@ A report produced by a system legitimately has a library's name on it; a
 document assembled from a template legitimately inherits its dates. What the
 section reports is what the file's own bookkeeping supports.
 
+## On the command line
+
+The same engine, without Electron:
+
+```
+node bin/metapeek.js file.pdf              # the report, in the terminal
+node bin/metapeek.js ~/Documents/drafts    # a folder, as a table, worst first
+node bin/metapeek.js *.docx --json         # one JSON array for the whole run
+node bin/metapeek.js draft.docx --fail-on high --quiet
+```
+
 ## Development
 
 ```
 npm test                        # every check below, and the web build's freshness
-node tools/selftest.js          # 65 checks against synthetic fixtures
-node tools/inspect.js file.pdf  # terminal report, no Electron needed
-node tools/inspect.js file.pdf --json
+node tools/selftest.js          # checks against synthetic fixtures
 ```
 
 `tools/selftest.js` builds files that contain exactly the things MetaPeek claims

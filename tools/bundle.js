@@ -3,7 +3,7 @@
 //
 // The point of doing this rather than converting lib/ to ES modules is that
 // there is then only one copy of the parsing code. The same files run in
-// Electron, in tools/inspect.js and in the browser, and a fix to a parser
+// Electron, in bin/metapeek.js and in the browser, and a fix to a parser
 // cannot land in one and miss the other.
 //
 // It is a bundler in the narrowest sense: every module is wrapped in a

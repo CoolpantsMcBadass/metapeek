@@ -1493,7 +1493,66 @@ check('a zip that is not an Office file is described as an archive', () => {
   assert(/archive/i.test(r.format), `format was ${r.format}`);
 });
 
+console.log('\nCommand line');
+
+// The exit code is the whole point of the command in a pipeline, so these
+// run it the way a hook would rather than calling into it. A test that
+// imported the functions would pass while the command itself was broken.
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const nodePath = require('path');
+const CLI = nodePath.join(__dirname, '..', 'bin', 'metapeek.js');
+
+// Two files with a known worst severity: one naming a person, one that is
+// only bytes and should raise nothing at all.
+const cliDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metapeek-cli-'));
+const namedFile = nodePath.join(cliDir, 'named.docx');
+const quietFile = nodePath.join(cliDir, 'nothing.bin');
+fs.writeFileSync(namedFile, buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }));
+fs.writeFileSync(quietFile, Buffer.from('plain text with nothing in it at all', 'latin1'));
+
+// Runs the command and reports the exit code instead of throwing on a
+// non-zero one, which is the normal behaviour of execFileSync and would make
+// every failing-by-design case here look like a broken test.
+function runCli(args) {
+  const out = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+  return { code: out.status, stdout: String(out.stdout || ''), stderr: String(out.stderr || '') };
+}
+
+check('a clean run exits 0, and --fail-on turns findings into an exit code', () => {
+  assert.strictEqual(runCli([namedFile]).code, 0, 'without --fail-on, findings are reported but not fatal');
+  assert.strictEqual(runCli([namedFile, '--fail-on', 'high']).code, 1, 'a named author is a high finding');
+  assert.strictEqual(runCli([quietFile, '--fail-on', 'any']).code, 0, 'a file with nothing in it passes even the strictest bar');
+});
+
+check('--json is one document for the whole run, not one per file', () => {
+  const out = runCli([namedFile, quietFile, '--json']);
+  assert.strictEqual(out.code, 0, `ran: ${out.stderr}`);
+  const parsed = JSON.parse(out.stdout);
+  assert(Array.isArray(parsed), 'an array, so a wrapper can parse one invocation');
+  assert.strictEqual(parsed.length, 2, `one entry per file, got ${parsed.length}`);
+  assert.strictEqual(parsed[0].file.name, 'named.docx', 'in the order given');
+});
+
+check('a file that cannot be read is reported without ending the run', () => {
+  const missing = nodePath.join(cliDir, 'not-here.docx');
+  const out = runCli([missing, namedFile, '--json']);
+  assert.strictEqual(out.code, 2, `an unreadable file is exit 2, got ${out.code}`);
+  const parsed = JSON.parse(out.stdout);
+  assert.strictEqual(parsed.length, 1, 'the readable file was still analysed');
+  assert(out.stderr.length > 0, 'and the failure was said out loud, on stderr');
+});
+
+check('bad arguments are refused rather than guessed at', () => {
+  assert.strictEqual(runCli([namedFile, '--fail-on', 'urgent']).code, 2, 'an invented severity');
+  assert.strictEqual(runCli([namedFile, '--wat']).code, 2, 'an unknown option');
+  assert.strictEqual(runCli(['--help']).code, 0, 'help is not an error');
+  assert.strictEqual(runCli([]).code, 2, 'no files is a usage error');
+});
+
 runQueued().then(() => {
+  fs.rmSync(cliDir, { recursive: true, force: true });
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);
 });
