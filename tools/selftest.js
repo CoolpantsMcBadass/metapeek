@@ -1010,6 +1010,27 @@ check('an email gives up its route, its sender and its blind copies', () => {
 });
 
 
+check('an EPUB names its author and any watermark identifying the buyer', () => {
+  const opf = ['<?xml version="1.0"?><package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>',
+    '<dc:title>A Book</dc:title><dc:creator>Ada Lovelace</dc:creator>',
+    '<dc:contributor>calibre (7.1.0)</dc:contributor><dc:publisher>Example Press</dc:publisher>',
+    '<dc:identifier>urn:uuid:1234</dc:identifier>',
+    '<meta name="Watermark" content="buyer: reader@example.com"/>',
+    '</metadata></package>'].join('');
+  const buf = zip.write([
+    { name: 'META-INF/container.xml', data: Buffer.from('<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>') },
+    { name: 'OEBPS/content.opf', data: Buffer.from(opf) },
+  ]);
+  const r = analyze(buf, { name: 'book.epub' });
+  assert.strictEqual(r.format, 'EPUB book', `recognised: ${r.format}`);
+  assert(r.people.some((p) => p.name === 'Ada Lovelace'), 'the author');
+  assert(r.tools.some((t) => /calibre/i.test(t.name)), 'calibre named as a tool rather than a person');
+  assert(r.leaks.some((l) => /identifies who obtained it/i.test(l.title)), `the watermark reported: ${JSON.stringify(r.leaks.map((l) => l.title))}`);
+});
+
+// Pages, Numbers and Keynote keep the document in a protobuf nothing here
+// decodes, and their metadata in two property lists that need no decoding.
+
 console.log('\nRedaction');
 
 // A one-page PDF whose content stream is exactly what is given, compressed the

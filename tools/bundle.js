@@ -34,6 +34,7 @@ const MODULES = [
   'lib/redaction.js',
   'lib/svg.js',
   'lib/eml.js',
+  'lib/epub.js',
   'lib/rtf.js',
   'lib/image.js',
   'lib/scrub.js',
