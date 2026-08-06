@@ -195,6 +195,9 @@ body {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+/* display on the class beats the browser's own rule for [hidden], so a
+   hidden tool button stayed on screen. */
+.tool[hidden] { display: none; }
 .tool:hover { background: var(--signal-soft); }
 /* Pressing pushes the button into its own shadow. */
 .tool:active { box-shadow: none; transform: translate(1.5px, 1.5px); }

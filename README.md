@@ -335,6 +335,26 @@ before a box is underneath it. Ignoring that, and treating a colour set through
 a named space as the black a page starts at, flagged 16 of 149 ordinary PDFs on
 one Desktop. Both are fixed and tested; the same corpus now flags one.
 
+### Saving a copy with the boxes taken off
+
+Where a box is covering text that is still in the file, MetaPeek will write a
+copy with that box removed, so what it was hiding can be seen and shown to
+somebody. In the app it is the eye in the toolbar, which appears only on a file
+where something is actually covered; on the command line it is `--uncover`.
+
+This reveals nothing that was not already there. The words are in the file: any
+reader will select and copy them, and `pdftotext` prints them without being
+asked. What the copy does is make that visible on the page, which is what it
+takes to show an agency that their redaction failed, or to check your own
+before it goes out.
+
+Only rectangles that are sitting on top of text are removed, so a document that
+was redacted properly is refused rather than quietly rewritten. The original is
+never edited: PDF's own incremental update appends the corrected pages and
+chains back to the old cross-reference, in whichever form the file already uses,
+a table or a compressed stream. The earlier version stays inside the copy, which
+is right, because the point here is to reveal rather than to launder.
+
 ## Archives
 
 Drop a zip in and the documents inside it are read as documents, each with its

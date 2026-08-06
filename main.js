@@ -7,6 +7,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const { analyze } = require('./lib/analyze');
 const { scrub, scrubbedName } = require('./lib/scrub');
+const { uncover, uncoveredName } = require('./lib/uncover');
 const { readResilient, describeReadError } = require('./lib/readfile');
 
 // Several parsers read the whole file into one latin1 string, and V8 refuses
@@ -347,6 +348,31 @@ ipcMain.handle('scrub-file', async (_e, filePath) => {
     }
     await fs.writeFile(save.filePath, result.data);
     return { ok: true, savedTo: save.filePath, changes: result.changes };
+  } catch (err) {
+    return { ok: false, error: describeReadError(err, filePath) };
+  }
+});
+
+// A copy with the covering boxes taken off, for a PDF whose redaction never
+// removed the text. It shows nothing a reader could not already select; what
+// it does is make the failure visible, which is what it takes to report one.
+ipcMain.handle('uncover-file', async (_e, filePath) => {
+  try {
+    const buf = await readResilient(filePath, { onStatus: sendStatus, maxBytes: MAX_BYTES });
+    const result = uncover(buf);
+    if (!result.ok) return { ok: false, error: result.reason };
+
+    const save = await dialog.showSaveDialog(win, {
+      title: 'Save a copy with the boxes taken off',
+      defaultPath: path.join(path.dirname(filePath), uncoveredName(path.basename(filePath))),
+      message: 'Your original file is not changed.',
+    });
+    if (save.canceled) return { ok: false, cancelled: true };
+    if (path.resolve(save.filePath) === path.resolve(filePath)) {
+      return { ok: false, error: 'MetaPeek will not overwrite the original. Choose a different name.' };
+    }
+    await fs.writeFile(save.filePath, result.data);
+    return { ok: true, savedTo: save.filePath, removed: result.removed };
   } catch (err) {
     return { ok: false, error: describeReadError(err, filePath) };
   }

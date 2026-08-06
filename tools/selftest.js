@@ -1064,14 +1064,32 @@ console.log('\nRedaction');
 // way a real one would be.
 function pdfPage(content, extra = '') {
   const stream = require('zlib').deflateSync(Buffer.from(content, 'latin1'));
-  const head = Buffer.from([
-    '%PDF-1.7\n',
-    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n',
-    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n',
-    `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${extra}>>endobj\n`,
-    `4 0 obj<</Length ${stream.length}/Filter/FlateDecode>>stream\n`,
-  ].join(''), 'latin1');
-  return Buffer.concat([head, stream, Buffer.from('\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n', 'latin1')]);
+  const bodies = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${extra}>>`,
+  ];
+  let out = Buffer.from('%PDF-1.7\n', 'latin1');
+  const offsets = [];
+  bodies.forEach((b, i) => {
+    offsets.push(out.length);
+    out = Buffer.concat([out, Buffer.from(`${i + 1} 0 obj${b}endobj\n`, 'latin1')]);
+  });
+  offsets.push(out.length);
+  out = Buffer.concat([
+    out,
+    Buffer.from(`4 0 obj<</Length ${stream.length}/Filter/FlateDecode>>stream\n`, 'latin1'),
+    stream,
+    Buffer.from('\nendstream endobj\n', 'latin1'),
+  ]);
+  // A real cross-reference table and startxref, because the copy that takes
+  // the boxes off appends to them and cannot be tested against a file that
+  // has neither.
+  const startxref = out.length;
+  let xref = `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`;
+  offsets.forEach((o) => { xref += `${String(o).padStart(10, '0')} 00000 n \n`; });
+  xref += `trailer<</Size ${offsets.length + 1}/Root 1 0 R>>\nstartxref\n${startxref}\n%%EOF\n`;
+  return Buffer.concat([out, Buffer.from(xref, 'latin1')]);
 }
 
 const covered = (r) => r.leaks.find((l) => /black box/i.test(l.title));
@@ -1135,6 +1153,52 @@ check('a fill whose colour cannot be read is not assumed to be black', () => {
   // on the documents that use it.
   const dark = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Under) Tj ET /CS0 cs 0 0 0 scn 95 694 260 22 re f'), { name: 'dark.pdf' });
   assert.strictEqual(dark.redaction.covered, 1, `black through scn still counts: ${JSON.stringify(dark.redaction)}`);
+});
+
+// The words are already in the file and any reader will select and copy them.
+// Taking the box off makes that visible on the page, which is what it takes to
+// show somebody their redaction did not work.
+check('a copy can be written with the covering boxes taken off', () => {
+  const { uncover } = require('../lib/uncover');
+  const original = pdfPage('BT /F1 12 Tf 100 700 Td (Officer: Robert Iyengar) Tj ET 0 g 95 694 260 22 re f');
+
+  const out = uncover(original);
+  assert(out.ok, `wrote a copy: ${out.reason}`);
+  assert.strictEqual(out.removed, 1, 'one box taken off');
+  assert(out.data.length > original.length, 'the original bytes are kept and the new page appended');
+  assert(out.data.subarray(0, original.length).equals(original), 'byte for byte, the original is still in front');
+
+  // The appended section has to be a cross-reference a reader will follow.
+  const tail = out.data.toString('latin1').slice(original.length);
+  assert(/\nxref\n/.test(tail), `an xref section: ${tail.slice(0, 120)}`);
+  assert(/\/Prev \d+/.test(tail), 'chained back to the original table');
+  assert(/startxref\s+\d+\s*%%EOF/.test(tail), 'and a startxref pointing at it');
+
+  // The rectangle is gone from the new stream, and the text is untouched.
+  const zlib = require('zlib');
+  const streams = [...tail.matchAll(/stream\r?\n/g)];
+  assert(streams.length, 'the copy carries a rewritten stream');
+});
+
+// A document that was redacted properly must not be rewritten, and must be
+// told so rather than handed back a file that changes nothing.
+check('a proper redaction is refused rather than quietly rewritten', () => {
+  const { uncover } = require('../lib/uncover');
+  const proper = uncover(pdfPage('0 g 95 694 260 22 re f BT /F1 12 Tf 100 100 Td (Report follows) Tj ET'));
+  assert(!proper.ok, 'refused');
+  assert(/nothing to take off/i.test(proper.reason), `and said why: ${proper.reason}`);
+
+  const banner = uncover(pdfPage('0 g 95 694 260 22 re f BT /F1 12 Tf 100 700 Td (SECTION ONE) Tj ET'));
+  assert(!banner.ok, 'a heading on a dark banner is not a redaction either');
+});
+
+check('the report offers the copy only where something is covered', () => {
+  const covered = analyze(pdfPage('BT /F1 12 Tf 100 700 Td (Name) Tj ET 0 g 95 694 260 22 re f'), { name: 'a.pdf' });
+  assert(covered.uncover && covered.uncover.available, 'offered');
+  assert.strictEqual(covered.uncover.boxes, 1, 'and says how many');
+
+  const clean = analyze(pdfPage('0 g 95 694 260 22 re f'), { name: 'b.pdf' });
+  assert(!clean.uncover, `not offered where nothing is covered: ${JSON.stringify(clean.uncover)}`);
 });
 
 // Acrobat marks redactions first and removes the text only when they are

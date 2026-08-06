@@ -114,6 +114,12 @@ function syncChrome(which) {
   };
   setDisabled('t-reveal', !path);
   setDisabled('t-scrub', !(r && r.scrub && r.scrub.supported && path));
+  // Hidden rather than disabled: on almost every document there is nothing
+  // covered, and a permanently dead button is one of the things this window
+  // is not supposed to have.
+  const canUncover = !!(r && r.uncover && r.uncover.available && path);
+  const uncoverBtn = $('t-uncover');
+  if (uncoverBtn) uncoverBtn.hidden = !canUncover;
   setDisabled('t-save', !(r || pair.length));
 
   const loc = $('loc');
@@ -788,6 +794,24 @@ async function doScrub(r, btn) {
   window.metapeek.reveal(res.savedTo);
 }
 
+async function doUncover(r, btn) {
+  if (!r.file.path) {
+    toast('This file was opened without a location on disk, so no copy can be written.', true);
+    return;
+  }
+  const done = markBusy(btn, '');
+  const res = await window.metapeek.uncoverFile(r.file.path);
+  done();
+  if (res.cancelled) return;
+  if (!res.ok) {
+    toast(res.error, true);
+    return;
+  }
+  const n = res.removed;
+  toast(`Copy saved as ${res.savedTo.split('/').pop()}. ${n} ${plural(n, 'box', 'boxes')} taken off, and the original is unchanged.`);
+  window.metapeek.reveal(res.savedTo);
+}
+
 // ---------- comparison ----------
 
 function renderCompare(a, b) {
@@ -1075,6 +1099,9 @@ function bind(id, event, handler) {
 bind('t-open', 'click', pickOne);
 bind('t-compare', 'click', pickCompare);
 bind('t-save', 'click', () => saveReport('md'));
+bind('t-uncover', 'click', (e) => {
+  if (state.current) doUncover(state.current, e.currentTarget);
+});
 bind('t-scrub', 'click', (e) => {
   if (state.current) doScrub(state.current, e.currentTarget);
 });

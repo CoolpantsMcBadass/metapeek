@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('metapeek', {
   analyzeBuffer: (name, bytes) => ipcRenderer.invoke('analyze-buffer', { name, bytes }),
   pickFiles: (multiple) => ipcRenderer.invoke('pick-files', !!multiple),
   scrubFile: (p) => ipcRenderer.invoke('scrub-file', p),
+  uncoverFile: (p) => ipcRenderer.invoke('uncover-file', p),
   reveal: (p) => ipcRenderer.invoke('reveal', p),
   saveText: (text, defaultName) => ipcRenderer.invoke('save-text', { text, defaultName }),
   // The window frame is drawn by the page; these replace the system buttons.

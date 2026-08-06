@@ -16,6 +16,7 @@ const { readResilient, describeReadError, isEvicted } = require('../lib/readfile
 const { SEV } = require('../lib/report');
 const { aggregate } = require('../lib/aggregate');
 const { scrub, scrubbedName } = require('../lib/scrub');
+const { uncover, uncoveredName } = require('../lib/uncover');
 const lock = require('../lib/lockfile');
 
 const USAGE = `metapeek — see what a document remembers
@@ -34,6 +35,9 @@ const USAGE = `metapeek — see what a document remembers
                      what the document does. history: also the dates and
                      the record of how it was written, which costs a live
                      citation link and any registered add-ins.
+  --uncover          where a black box is covering text that is still in the
+                     file, write a copy with the box taken off, so what it
+                     was hiding can be seen and shown to somebody
   --help             this
 
 A folder is walked. One file prints its report; several print a table,
@@ -43,7 +47,7 @@ worst first. Exit codes: 0 nothing to report, 1 findings at or above
 const LEVELS = { high: SEV.high, medium: SEV.medium, low: SEV.low, any: SEV.info };
 
 function parseArgs(argv) {
-  const opts = { files: [], json: false, quiet: false, help: false, failOn: null, full: false, all: false, download: false, clean: null };
+  const opts = { files: [], json: false, quiet: false, help: false, failOn: null, full: false, all: false, download: false, clean: null, uncover: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
@@ -52,6 +56,7 @@ function parseArgs(argv) {
     else if (a === '--full') opts.full = true;
     else if (a === '--all') opts.all = true;
     else if (a === '--download') opts.download = true;
+    else if (a === '--uncover') opts.uncover = true;
     else if (a === '--clean') opts.clean = argv[++i];
     else if (a.startsWith('--clean=')) opts.clean = a.slice('--clean='.length);
     else if (a === '--fail-on') opts.failOn = argv[++i];
@@ -192,6 +197,22 @@ function writeCleanCopy(file, level) {
     return { ok: false, reason: err.message };
   }
   return { ok: true, target, changes: result.changes };
+}
+
+// A copy with the covering boxes removed, beside the original and never over
+// it. Only offered for a file where something is actually being covered, so a
+// document that was redacted properly is left alone and said to be.
+function writeUncovered(file) {
+  const target = path.join(path.dirname(file), uncoveredName(path.basename(file)));
+  if (fs.existsSync(target)) return { ok: false, reason: `${path.basename(target)} already exists` };
+  const result = uncover(fs.readFileSync(file));
+  if (!result.ok) return result;
+  try {
+    fs.writeFileSync(target, result.data, { flag: 'wx' });
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  return { ok: true, target, removed: result.removed };
 }
 
 async function readFile(file) {
@@ -446,6 +467,21 @@ async function main() {
 
   if (asTable && rows.length) printTable(rows, base);
   if (asTable) printAcross(aggregate(reports, { lockFiles }));
+
+  if (opts.uncover) {
+    let written = 0;
+    for (const report of reports) {
+      if (!report.file.path || !(report.uncover && report.uncover.available)) continue;
+      const out = writeUncovered(report.file.path);
+      if (out.ok) {
+        written++;
+        if (!opts.json) console.log(`  uncovered  ${path.basename(out.target)}  (${out.removed} box${out.removed === 1 ? '' : 'es'} taken off)`);
+      } else {
+        console.error(`  not uncovered  ${report.file.name}: ${out.reason}`);
+      }
+    }
+    if (!opts.json && !written) console.log('\n  Nothing here is covering text that is still in the file.');
+  }
 
   // Cleaning happens after the reading, so the report above describes the
   // originals. Nothing is written until every file has been read.
