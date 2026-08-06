@@ -893,6 +893,61 @@ check('reads the document information block', () => {
   assert(group.rows.some((row) => row.label === 'Title' && row.value === 'Q3 Restructuring'), 'title read');
 });
 
+// An information block does not have to hold its own values: each one can be
+// a reference to another object, and Quartz PDFContext writes every field
+// that way. Taken literally the producer read "24 0 R", the title and both
+// dates were lost with it, and the report then found nothing identifying and
+// called the file clean. Every field here is a reference, as they are in a
+// real PDF written by Preview.
+check('reads an information block written as references', () => {
+  const r = analyze(pdfFile([
+    '%PDF-1.3\n',
+    '1 0 obj<</Type/Catalog>>endobj\n',
+    '2 0 obj<</Title 23 0 R /Author 30 0 R /Producer 24 0 R /Creator 25 0 R',
+    ' /CreationDate 26 0 R /ModDate 26 0 R>>endobj\n',
+    '23 0 obj\n(Bridge inspection)\nendobj\n',
+    '24 0 obj\n(Mac OS X 10.13.4 Quartz PDFContext)\nendobj\n',
+    '25 0 obj\n(Pages)\nendobj\n',
+    '26 0 obj\n(D:20180524024151Z)\nendobj\n',
+    '30 0 obj\n(Ada Lovelace)\nendobj\n',
+    'trailer<</Info 2 0 R /Root 1 0 R>>\nstartxref\n9\n%%EOF\n',
+  ]), { name: 'quartz.pdf' });
+
+  assert.deepStrictEqual(r.errors, [], `parsed cleanly: ${r.errors.join('; ')}`);
+  assert.strictEqual(r.producer, 'Mac OS X 10.13.4 Quartz PDFContext', `producer resolved, got ${r.producer}`);
+  assert(r.people.some((p) => p.name === 'Ada Lovelace'), `author resolved: ${JSON.stringify(r.people)}`);
+  const at = (label) => (r.times.find((t) => t.label === label) || {}).date;
+  assert(at('Created') && at('Created').startsWith('2018-05-24'), `created resolved: ${at('Created')}`);
+  assert(at('Last modified'), 'modified resolved');
+  const group = r.groups.find((g) => /Document information/i.test(g.title));
+  assert(group.rows.some((row) => row.label === 'Title' && row.value === 'Bridge inspection'),
+    `title resolved: ${JSON.stringify(group.rows)}`);
+});
+
+// A reference can point at a dictionary or a stream rather than a string, and
+// a malformed file can point one at itself. Neither may cost the fields that
+// did resolve, and neither may leave the reader looking at "3 0 R".
+check('a reference that leads nowhere is left out, not printed', () => {
+  const r = analyze(pdfFile([
+    '%PDF-1.4\n',
+    '1 0 obj<</Type/Catalog>>endobj\n',
+    '2 0 obj<</Producer 3 0 R /Creator 6 0 R /Subject 7 0 R /Title 5 0 R>>endobj\n',
+    '3 0 obj\n4 0 R\nendobj\n',
+    '4 0 obj\n3 0 R\nendobj\n',
+    '5 0 obj\n(Minutes)\nendobj\n',
+    '6 0 obj<</Type/Font>>endobj\n',
+    'trailer<</Info 2 0 R /Root 1 0 R>>\n%%EOF\n',
+  ]), { name: 'loop.pdf' });
+
+  assert.deepStrictEqual(r.errors, [], `parsed cleanly: ${r.errors.join('; ')}`);
+  const group = r.groups.find((g) => /Document information/i.test(g.title));
+  assert(group.rows.some((row) => row.label === 'Title' && row.value === 'Minutes'),
+    `the value that resolves still does: ${JSON.stringify(group.rows)}`);
+  assert(!group.rows.some((row) => /\d+\s+\d+\s+R/.test(String(row.value))),
+    `no reference token reaches the report: ${JSON.stringify(group.rows)}`);
+  assert.strictEqual(r.producer, null, `a looping reference leaves no producer, got ${r.producer}`);
+});
+
 // The revision count carries a high-severity finding telling the reader that
 // deleted text may still be recoverable, so a false one is expensive. Only
 // the markers that end a save count: a PDF carrying another PDF brings its

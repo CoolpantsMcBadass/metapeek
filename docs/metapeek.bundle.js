@@ -2239,15 +2239,67 @@ function findInfoDict(raw, objects) {
     const body = objectBody(raw, objects, refs[i]);
     if (!body) continue;
     const dict = extractDict(body);
-    if (dict && Object.keys(dict).length) return dict;
+    if (dict && Object.keys(dict).length) return resolveRefs(dict, raw, objects);
   }
   // Some producers write the info dictionary inline in the trailer.
   const t = raw.lastIndexOf('trailer');
   if (t >= 0) {
     const dict = extractDict(raw.slice(t, t + 4096));
-    if (dict && (dict.Producer || dict.Creator || dict.Author)) return dict;
+    if (dict && (dict.Producer || dict.Creator || dict.Author)) return resolveRefs(dict, raw, objects);
   }
   return null;
+}
+
+// The value half of a dictionary entry. Held as source and shared by the
+// reader and the reference resolver, so the two cannot drift apart on what
+// counts as a value. The reference alternative has to come before the plain
+// number, or "24 0 R" reads as the number 24.
+const VALUE = String.raw`\((?:\\.|[^\\()]|\([^)]*\))*\)|<[0-9A-Fa-f\s]*>|\/[A-Za-z0-9#_.-]+|\d+\s+\d+\s+R|-?[\d.]+|true|false`;
+const FIRST_VALUE_RE = new RegExp(`^(?:${VALUE})`);
+const REF_RE = /^(\d{1,7})\s+(\d{1,5})\s+R$/;
+
+// One value, from its raw token to the string the report shows.
+function decodeValue(v) {
+  if (v.startsWith('(')) return decodePdfString(v.slice(1, -1));
+  if (v.startsWith('<') && !v.startsWith('<<')) return decodeHexString(v.slice(1, -1));
+  if (v.startsWith('/')) return decodeName(v.slice(1));
+  return v.trim();
+}
+
+// A dictionary value does not have to sit in the dictionary. "/Producer 24 0 R"
+// points at an object holding the string, and Quartz PDFContext writes every
+// field of the information block that way. Read literally, the producer came
+// out as "24 0 R", both dates were lost with it, and the report then found
+// nothing identifying left and called the file clean.
+//
+// Anything that is not a value declines to resolve: a reference to a
+// dictionary or a stream returns null and the key is dropped, so this can be
+// run over a whole dictionary without a list of which keys to try.
+function resolveRefs(dict, raw, objects) {
+  for (const [key, value] of Object.entries(dict)) {
+    const ref = REF_RE.exec(String(value).trim());
+    if (!ref) continue;
+    const resolved = followRef(raw, objects, `${ref[1]} ${ref[2]}`, 0);
+    // An unresolved reference is a pair of numbers and a letter, which says
+    // nothing to a reader. Leaving the field out is better than printing it.
+    if (resolved == null) delete dict[key];
+    else dict[key] = resolved;
+  }
+  return dict;
+}
+
+// References may point at further references. That is legal and rare, and a
+// malformed file can make them a loop, so the chain is walked to a fixed depth.
+function followRef(raw, objects, ref, depth) {
+  if (depth > 4) return null;
+  const body = objectBody(raw, objects, ref);
+  if (body == null) return null;
+  const marker = body.indexOf('obj');
+  const text = (marker === -1 ? body : body.slice(marker + 3)).trim();
+  const m = FIRST_VALUE_RE.exec(text);
+  if (!m) return null;
+  const next = REF_RE.exec(m[0].trim());
+  return next ? followRef(raw, objects, `${next[1]} ${next[2]}`, depth + 1) : decodeValue(m[0]);
 }
 
 // Step over a literal (…) string and return the index of its closing bracket.
@@ -2281,15 +2333,10 @@ function extractDict(text) {
   }
   const body = text.slice(start + 2, end === -1 ? text.length : end - 2);
   const out = {};
-  const re = /\/([A-Za-z0-9#_.-]+)\s*(\((?:\\.|[^\\()]|\([^)]*\))*\)|<[0-9A-Fa-f\s]*>|\/[A-Za-z0-9#_.-]+|\d+\s+\d+\s+R|-?[\d.]+|true|false)/g;
+  const re = new RegExp(String.raw`\/([A-Za-z0-9#_.-]+)\s*(${VALUE})`, 'g');
   let m;
   while ((m = re.exec(body))) {
-    const key = decodeName(m[1]);
-    const v = m[2];
-    if (v.startsWith('(')) out[key] = decodePdfString(v.slice(1, -1));
-    else if (v.startsWith('<') && !v.startsWith('<<')) out[key] = decodeHexString(v.slice(1, -1));
-    else if (v.startsWith('/')) out[key] = decodeName(v.slice(1));
-    else out[key] = v.trim();
+    out[decodeName(m[1])] = decodeValue(m[2]);
   }
   return out;
 }
