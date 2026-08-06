@@ -982,6 +982,34 @@ check('an Inkscape drawing gives up the paths it was drawn from', () => {
 // The headers carry more about the people and the machines than any document
 // property, and none of it is visible in a mail client.
 
+// The headers carry more about the people and the machines than any document
+// property, and none of it is visible in a mail client.
+check('an email gives up its route, its sender and its blind copies', () => {
+  const eml = ['Received: from mx.example.org (mx.example.org [203.0.113.9]) by inbox.example.net; Tue, 4 Aug 2026 09:14:22 -0400',
+    'Received: from LAPTOP-7F2K.local (unknown [192.168.1.44]) by mx.example.org; Tue, 4 Aug 2026 09:14:19 -0400',
+    'Message-ID: <CA9x1@mail.example>',
+    'Date: Tue, 4 Aug 2026 09:14:18 -0400',
+    'From: =?utf-8?B?Um9iZXJ0IEl5ZW5nYXI=?= <r.iyengar@example.com>',
+    'To: Katherine Johnson <k.johnson@partner.example>',
+    'Bcc: legal@example.com',
+    'Subject: Valuation',
+    'X-Originating-IP: [198.51.100.23]',
+    '', 'The attached valuation is confidential.', ''].join('\r\n');
+  const r = analyze(Buffer.from(eml), { name: 'message.eml' });
+
+  assert(/Email message/.test(r.format), `recognised: ${r.format}`);
+  // The name travels base64-encoded, and showing the encoding shows the
+  // reader the wrapper instead of the name.
+  assert(r.people.some((p) => p.name === 'Robert Iyengar'), `encoded name decoded: ${JSON.stringify(r.people.map((p) => p.name))}`);
+  assert(r.leaks.some((l) => /own IP address/i.test(l.title)), 'the sender\'s own address is reported');
+  assert(r.leaks.some((l) => /blind-copied/i.test(l.title)), 'and so are the blind copies');
+  assert(r.leaks.some((l) => /private network/i.test(l.title)), 'and the internal address in the route');
+  // A Message-ID is shaped like an address and is not one.
+  assert(!r.emails.some((e) => /CA9x1@mail\.example/.test(e.address)),
+    `the message id is not an address: ${JSON.stringify(r.emails.map((e) => e.address))}`);
+});
+
+
 console.log('\nRedaction');
 
 // A one-page PDF whose content stream is exactly what is given, compressed the

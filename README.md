@@ -81,6 +81,7 @@ The app registers as a **viewer** for the formats it reads, so it appears under
 | RTF | `.rtf` | The `\info` group: author, operator, edit minutes, generator |
 | Images | `.jpg .png .tiff .heic .webp` | GPS coordinates, camera and lens model, **serial numbers**, capture dates, editing software |
 | SVG | `.svg` | Editor and version, author, and the **absolute paths** Inkscape records for linked and exported bitmaps |
+| Email | `.eml` | The Received chain and the addresses in it, the sender's own IP, blind copies, mail program |
 
 Anything else falls back to file system details plus a scan for readable
 paths and addresses.
