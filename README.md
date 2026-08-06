@@ -386,6 +386,10 @@ Exit codes are 0 for nothing to report, 1 for findings at or above `--fail-on`,
 and 2 if a file could not be read. A file that cannot be read is reported and
 the rest of the run continues, so one bad path does not decide the outcome.
 
+## What changed when
+
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Development
 
 ```
