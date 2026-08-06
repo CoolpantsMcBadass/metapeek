@@ -35,9 +35,13 @@ ditto "$BUILT" "$TARGET"
 xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
 
 # Register the installed copy, and take the build output back out of the
-# database — otherwise "Open With" lists MetaPeek twice, once from dist/.
+# database, or "Open With" lists MetaPeek twice, once from dist/.
+#
+# The sweep has to be recursive over the whole directory. Naming the two
+# bundle paths one at a time stopped working: the record is re-created from
+# Spotlight's index of dist/, and against that the single-path form fails
+# with -10814 and leaves the entry in place. -R clears it.
 "$LSR" -f "$TARGET"
-"$LSR" -u "$PWD/dist/mac-arm64/MetaPeek.app" 2>/dev/null || true
-"$LSR" -u "$PWD/dist/mac/MetaPeek.app" 2>/dev/null || true
+"$LSR" -u -R "$PWD/dist" 2>/dev/null || true
 
 echo "Installed to $TARGET"
