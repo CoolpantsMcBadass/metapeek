@@ -15,6 +15,7 @@ const { analyze, READABLE_EXT } = require('../lib/analyze');
 const { readResilient, describeReadError, isEvicted } = require('../lib/readfile');
 const { SEV } = require('../lib/report');
 const { aggregate } = require('../lib/aggregate');
+const { scrub, scrubbedName } = require('../lib/scrub');
 const lock = require('../lib/lockfile');
 
 const USAGE = `metapeek — see what a document remembers
@@ -28,6 +29,11 @@ const USAGE = `metapeek — see what a document remembers
   --full             print the whole report for every file, never the table
   --all              open every file in a folder, not only readable formats
   --download         fetch files that iCloud has evicted, instead of skipping
+  --clean <depth>    write a cleaned copy beside each file, never over it.
+                     identity: names and addresses, nothing that changes
+                     what the document does. history: also the dates and
+                     the record of how it was written, which costs a live
+                     citation link and any registered add-ins.
   --help             this
 
 A folder is walked. One file prints its report; several print a table,
@@ -37,7 +43,7 @@ worst first. Exit codes: 0 nothing to report, 1 findings at or above
 const LEVELS = { high: SEV.high, medium: SEV.medium, low: SEV.low, any: SEV.info };
 
 function parseArgs(argv) {
-  const opts = { files: [], json: false, quiet: false, help: false, failOn: null, full: false, all: false, download: false };
+  const opts = { files: [], json: false, quiet: false, help: false, failOn: null, full: false, all: false, download: false, clean: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
@@ -46,10 +52,15 @@ function parseArgs(argv) {
     else if (a === '--full') opts.full = true;
     else if (a === '--all') opts.all = true;
     else if (a === '--download') opts.download = true;
+    else if (a === '--clean') opts.clean = argv[++i];
+    else if (a.startsWith('--clean=')) opts.clean = a.slice('--clean='.length);
     else if (a === '--fail-on') opts.failOn = argv[++i];
     else if (a.startsWith('--fail-on=')) opts.failOn = a.slice('--fail-on='.length);
     else if (a.startsWith('-')) return { error: `unknown option: ${a}` };
     else opts.files.push(a);
+  }
+  if (opts.clean != null && !['identity', 'history'].includes(opts.clean)) {
+    return { error: `--clean wants identity or history. Got: ${opts.clean}` };
   }
   if (opts.failOn != null && !(opts.failOn in LEVELS)) {
     return { error: `--fail-on wants one of high, medium, low, any. Got: ${opts.failOn}` };
@@ -153,6 +164,31 @@ function collectFiles(inputs, { all = false, download = false } = {}) {
     else files.push(input);
   }
   return { files, missing, lockFiles, evicted };
+}
+
+// Writes the cleaned copy beside the original, never over it, and never over
+// anything else either. A run that silently replaced last week's cleaned copy,
+// or a file that happened to hold the name, would be the one unrecoverable
+// thing this program could do.
+function writeCleanCopy(file, level) {
+  const name = path.basename(file);
+  // Cleaning a folder twice used to clean the first run's own output, leaving
+  // "… (scrubbed) (scrubbed).docx" behind and growing a copy per run.
+  if (/\(scrubbed\)/.test(name)) return { ok: false, reason: 'already a cleaned copy' };
+
+  const target = path.join(path.dirname(file), scrubbedName(name));
+  if (fs.existsSync(target)) return { ok: false, reason: `${path.basename(target)} already exists` };
+
+  const result = scrub(fs.readFileSync(file), { level });
+  if (!result.ok) return result;
+  // Exclusive: fails rather than truncates if the name was taken between the
+  // check above and here.
+  try {
+    fs.writeFileSync(target, result.data, { flag: 'wx' });
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  return { ok: true, target, changes: result.changes };
 }
 
 async function readFile(file) {
@@ -407,6 +443,30 @@ async function main() {
 
   if (asTable && rows.length) printTable(rows, base);
   if (asTable) printAcross(aggregate(reports, { lockFiles }));
+
+  // Cleaning happens after the reading, so the report above describes the
+  // originals. Nothing is written until every file has been read.
+  if (opts.clean) {
+    let written = 0;
+    const refused = [];
+    for (const report of reports) {
+      const file = report.file.path;
+      // A document inside an archive has no path of its own, and rewriting it
+      // would mean rebuilding the archive around it.
+      if (!file) continue;
+      if (!(report.scrub && report.scrub.supported)) {
+        refused.push(`${report.file.name}: ${report.scrub && report.scrub.reason ? report.scrub.reason : 'this format cannot be rewritten safely'}`);
+        continue;
+      }
+      const out = writeCleanCopy(file, opts.clean);
+      if (out.ok) { written++; if (!opts.json) console.log(`  cleaned  ${path.basename(out.target)}`); }
+      else refused.push(`${report.file.name}: ${out.reason}`);
+    }
+    if (!opts.json) {
+      console.log(`\n  ${written} cleaned cop${written === 1 ? 'y' : 'ies'} written beside the originals, which were not touched.`);
+      refused.forEach((r) => console.error(`  not cleaned  ${r}`));
+    }
+  }
 
   // A single document for the whole run, so a wrapper can parse the output of
   // one invocation. Printing a report per file gave a stream of JSON objects

@@ -788,9 +788,35 @@ function parse(zip, report) {
   embeddedMedia(zip, report, names);
   packaging(zip, report, names);
 
+  // Two depths, described so the choice can be made before it is taken. The
+  // difference is not how much comes out but what it costs: everything the
+  // lighter one removes is free, and the thorough one trades a working
+  // citation link and a registered add-in for the document's own history.
+  const identityActions = [
+    'Clear author, last-saved-by, company and manager',
+    'Remove custom and SharePoint properties, and the account addresses behind comments',
+    'Rename everyone in tracked changes and comments to "Author"',
+    'Reset the template path, which often carries an account name',
+    'Strip the camera and location data from the photos inside',
+    'Flatten the timestamps stored on every part inside the file',
+  ];
   report.scrub = {
     supported: true,
     reason: null,
+    levels: {
+      identity: {
+        label: 'Who wrote it',
+        summary: 'Takes out the names, the addresses and the account details. Nothing it removes changes what the document says, how it behaves, or what it can still do.',
+        actions: identityActions,
+        leaves: retained(report, 'identity'),
+      },
+      history: {
+        label: 'Who wrote it, when, and how',
+        summary: 'Also takes out the dates, the editing time and the record of how the text was built up. A live citation link stops resolving, and the add-ins registered against the document go with it.',
+        actions: null, // the full list, below
+        leaves: retained(report, 'history'),
+      },
+    },
     actions: [
       'Clear author, last-saved-by, company, manager, title, subject and keywords',
       'Remove the created, modified and last-printed dates',
@@ -805,6 +831,7 @@ function parse(zip, report) {
     ],
     leaves: retained(report),
   };
+  report.scrub.levels.history.actions = report.scrub.actions;
   return report;
 }
 
@@ -819,9 +846,17 @@ function parse(zip, report) {
 //
 // Only what this file actually has is listed; a document with none of it
 // says nothing.
-function retained(report) {
+function retained(report, level = 'history') {
   const out = [];
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // The lighter clean leaves the whole record of when the work happened and
+  // how it was built up. That is the trade it exists to make, and it has to
+  // be said before the button is pressed rather than found afterwards.
+  if (level === 'identity') {
+    out.push('The created and modified dates, the editing time, and the editing-session ids that record how the text was built up.');
+    out.push('The title, subject and keywords, which describe the work rather than the worker.');
+    if (report.tools.length) out.push('The add-ins registered against the document, and any live citation links, both of which keep working.');
+  }
   if (report.hasTrackedChanges) {
     out.push('The tracked changes, including the text that was deleted. Everyone in them is renamed to “Author”, but the edits themselves stay: accepting them rewrites the document.');
   }
@@ -836,6 +871,14 @@ function retained(report) {
   }
   if (report.localLinks) {
     out.push(`${count(report.localLinks, 'link', 'links')} holding a full path to a computer or network. The path is the whole point of the link, so shortening it would break it.`);
+  }
+  // An address somebody typed into the page is the document, not a field
+  // Office filled in behind them. Cleaning stops at that line, and a reader
+  // who has just been told the names are gone needs to know this one is not:
+  // "Lead contact: r.iyengar@…" survives every depth of clean there is.
+  const typedIn = report.emails.filter((e) => /document parts|file contents/i.test(e.source || ''));
+  if (typedIn.length) {
+    out.push(`${count(typedIn.length, 'email address', 'email addresses')} written into the text itself, such as ${typedIn[0].address}. Somebody typed that; Office did not record it, and removing it would rewrite the page.`);
   }
   return out;
 }
@@ -3242,13 +3285,35 @@ function unreadableReason(names) {
 // with the metadata removed, or a reason why it will not try. The format is
 // decided by what is in the bytes rather than by the file name, because a
 // renamed file is exactly the case where the extension lies.
-function scrub(buf) {
+//
+// Two depths, and the line between them is what removal costs rather than how
+// much of it there is.
+//
+// "identity" takes out who: the names, the addresses, the account behind the
+// comments, the company, the camera. Nothing it removes changes what the
+// document says, how it behaves, or what it can still do. A citation stays
+// live, an add-in stays registered, the editing history stays intact.
+//
+// "history" takes out who, when and how, and some of that has a price. The
+// citation field codes are emptied, so a live Zotero link stops resolving and
+// only the cached text remains. The add-in registrations go. The dates and
+// the editing-session ids go, which is the point, and is also the difference
+// between a document that says nothing about its own past and one that has
+// obviously been through something.
+//
+// The default is "history", because that is what this did before there was a
+// choice, and a caller that has not been told about the choice should get the
+// thorough answer rather than the quiet one.
+const LEVELS = new Set(['identity', 'history']);
+
+function scrub(buf, { level = 'history' } = {}) {
+  if (!LEVELS.has(level)) return { ok: false, reason: `Cleaning level must be identity or history. Got: ${level}` };
   const isZip = buf.length > 4 && buf.readUInt32LE(0) === 0x04034b50;
   if (isZip) {
     const z = zip.open(buf);
     if (!z) return { ok: false, reason: 'The archive could not be read.' };
-    if (z.has('docProps/core.xml')) return scrubOoxml(z);
-    if (z.has('meta.xml')) return scrubOdf(z);
+    if (z.has('docProps/core.xml')) return scrubOoxml(z, level);
+    if (z.has('meta.xml')) return scrubOdf(z, level);
     return { ok: false, reason: 'This zip file has no metadata part to clean.' };
   }
   const kind = image.sniff(buf);
@@ -3344,44 +3409,52 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Rebuild an Office package with the identifying parts emptied or removed.
 // Walks every part in the original order, rewrites the ones that carry
 // metadata, and hands the whole set to the zip writer with flattened dates.
-function scrubOoxml(z) {
+function scrubOoxml(z, level = 'history') {
   const { parts, unreadable } = readParts(z);
   if (unreadable.length) return { ok: false, reason: unreadableReason(unreadable) };
 
+  const deep = level === 'history';
   const changes = [];
   const files = [];
 
-  const dropped = z.entries.map((e) => e.name).filter((n) => ADDIN_PART.test(n));
+  // Dropping an add-in part unregisters the add-in, which is a change to what
+  // the document can do rather than to what it says about anybody.
+  const dropped = deep ? z.entries.map((e) => e.name).filter((n) => ADDIN_PART.test(n)) : [];
   if (dropped.length) changes.push('Removed the Office add-ins recorded against the document');
 
   for (const part of parts) {
     const name = part.name;
     let data = part.data;
     // Add-in parts and their own relationship files go entirely.
-    if (ADDIN_PART.test(name) || /^word\/webextensions\/_rels\//i.test(name)) continue;
-    if (/^word\/_rels\/taskpanes\.xml\.rels$/i.test(name)) continue;
+    if (deep && (ADDIN_PART.test(name) || /^word\/webextensions\/_rels\//i.test(name))) continue;
+    if (deep && /^word\/_rels\/taskpanes\.xml\.rels$/i.test(name)) continue;
 
     if (name === 'docProps/core.xml') {
       let xml = data.toString('utf8');
       if (X.text(xml, 'dc:creator')) changes.push('Cleared the author name');
       if (X.text(xml, 'cp:lastModifiedBy')) changes.push('Cleared the last-saved-by name');
-      if (X.text(xml, 'dc:title') || X.text(xml, 'dc:subject') || X.text(xml, 'cp:keywords') || X.text(xml, 'dc:description')) {
+      // The title and the keywords describe the work, not the worker. Somebody
+      // set them on purpose, and a copy cleaned of who wrote it has no reason
+      // to forget what it is about.
+      if (deep && (X.text(xml, 'dc:title') || X.text(xml, 'dc:subject') || X.text(xml, 'cp:keywords') || X.text(xml, 'dc:description'))) {
         changes.push('Cleared the title, subject, keywords and comments fields');
       }
-      for (const tag of ['dc:creator', 'cp:lastModifiedBy', 'dc:title', 'dc:subject',
-        'cp:keywords', 'dc:description', 'cp:category', 'cp:contentStatus']) {
-        xml = setText(xml, tag, '');
-      }
-      xml = setText(xml, 'cp:revision', '1');
+      const coreTags = deep
+        ? ['dc:creator', 'cp:lastModifiedBy', 'dc:title', 'dc:subject', 'cp:keywords', 'dc:description', 'cp:category', 'cp:contentStatus']
+        : ['dc:creator', 'cp:lastModifiedBy'];
+      for (const tag of coreTags) xml = setText(xml, tag, '');
+      if (deep) xml = setText(xml, 'cp:revision', '1');
       // The dates go too. They date the work rather than name anybody, but
       // together they say when it started, how long it ran and when it
       // stopped, which is exactly the sort of thing a cleaned copy should
       // not still be saying.
-      const hadDates = /<dcterms:(created|modified)\b/.test(xml);
-      xml = xml.replace(/<dcterms:(\w+)\b[^>]*>[\s\S]*?<\/dcterms:\1>/g, '')
-        .replace(/<dcterms:\w+\b[^>]*\/>/g, '')
-        .replace(/<cp:lastPrinted\b[^>]*>[\s\S]*?<\/cp:lastPrinted>/g, '')
-        .replace(/<cp:lastPrinted\b[^>]*\/>/g, '');
+      const hadDates = deep && /<dcterms:(created|modified)\b/.test(xml);
+      if (deep) {
+        xml = xml.replace(/<dcterms:(\w+)\b[^>]*>[\s\S]*?<\/dcterms:\1>/g, '')
+          .replace(/<dcterms:\w+\b[^>]*\/>/g, '')
+          .replace(/<cp:lastPrinted\b[^>]*>[\s\S]*?<\/cp:lastPrinted>/g, '')
+          .replace(/<cp:lastPrinted\b[^>]*\/>/g, '');
+      }
       if (hadDates) changes.push('Removed the created, modified and last-printed dates');
       data = Buffer.from(xml, 'utf8');
     } else if (name === 'docProps/app.xml') {
@@ -3389,17 +3462,20 @@ function scrubOoxml(z) {
       if (X.text(xml, 'Company')) changes.push('Cleared the company name');
       if (X.text(xml, 'Manager')) changes.push('Cleared the manager name');
       const tpl = X.text(xml, 'Template');
+      // A template path often carries an account name, so it goes either way.
       if (tpl && !/^Normal(\.dot[mx]?)?$/i.test(tpl)) changes.push('Reset the template path');
-      if (X.text(xml, 'TotalTime')) changes.push('Reset the editing time to zero');
+      if (deep && X.text(xml, 'TotalTime')) changes.push('Reset the editing time to zero');
       xml = setText(xml, 'Company', '');
       xml = setText(xml, 'Manager', '');
       xml = setText(xml, 'Template', 'Normal.dotm');
-      xml = setText(xml, 'TotalTime', '0');
+      if (deep) xml = setText(xml, 'TotalTime', '0');
       // The outline of every heading, sheet name or slide title lives here
       // and survives deleting the content itself. Word rebuilds it on save.
       const before = xml;
-      xml = xml.replace(/<HeadingPairs>[\s\S]*?<\/HeadingPairs>/g, '')
-        .replace(/<TitlesOfParts>[\s\S]*?<\/TitlesOfParts>/g, '');
+      if (deep) {
+        xml = xml.replace(/<HeadingPairs>[\s\S]*?<\/HeadingPairs>/g, '')
+          .replace(/<TitlesOfParts>[\s\S]*?<\/TitlesOfParts>/g, '');
+      }
       if (xml !== before) changes.push('Removed the list of headings, sheet names and slide titles');
       data = Buffer.from(xml, 'utf8');
     } else if (name === 'docProps/custom.xml') {
@@ -3424,18 +3500,25 @@ function scrubOoxml(z) {
         out = setAllAttrs(out, 'w:initials', 'A');
         changes.push('Renamed everyone in tracked changes and comments to "Author"');
       }
-      const beforeRsid = out;
-      out = stripRsids(out);
-      if (out !== beforeRsid) changes.push('Removed the editing-session IDs, which recorded how the text was built up');
+      if (deep) {
+        const beforeRsid = out;
+        out = stripRsids(out);
+        if (out !== beforeRsid) changes.push('Removed the editing-session IDs, which recorded how the text was built up');
 
-      const beforeCite = out;
-      out = stripCitationPayloads(out);
-      if (out !== beforeCite) changes.push('Emptied the citation-manager field codes, which carried account and library IDs');
+        // Emptying these breaks the live link back to Zotero or Mendeley.
+        // Word keeps showing the cached citation, so the page is unchanged,
+        // but the reference no longer updates.
+        const beforeCite = out;
+        out = stripCitationPayloads(out);
+        if (out !== beforeCite) changes.push('Emptied the citation-manager field codes, which carried account and library IDs');
 
-      if (name === 'word/settings.xml') {
-        const beforeFlag = out;
-        out = markPrivacyStripped(out);
-        if (out !== beforeFlag) changes.push('Turned on Word’s own "remove personal information on save" setting');
+        // Only truthful once the history really has gone. Setting it on a copy
+        // that still has its dates and session ids would be a lie in the file.
+        if (name === 'word/settings.xml') {
+          const beforeFlag = out;
+          out = markPrivacyStripped(out);
+          if (out !== beforeFlag) changes.push('Turned on Word’s own "remove personal information on save" setting');
+        }
       }
 
       if (out !== xml) data = Buffer.from(out, 'utf8');
@@ -3459,10 +3542,11 @@ function scrubOoxml(z) {
 
 // The OpenDocument equivalent: nearly all of the metadata lives in one part
 // (meta.xml), with tracked-change authors in the content and styles.
-function scrubOdf(z) {
+function scrubOdf(z, level = 'history') {
   const { parts, unreadable } = readParts(z);
   if (unreadable.length) return { ok: false, reason: unreadableReason(unreadable) };
 
+  const deep = level === 'history';
   const changes = [];
   const files = [];
 
@@ -3476,29 +3560,35 @@ function scrubOdf(z) {
       xml = setText(xml, 'meta:initial-creator', '');
       xml = setText(xml, 'dc:creator', '');
       xml = setText(xml, 'meta:printed-by', '');
-      xml = setText(xml, 'meta:editing-duration', 'PT0S');
-      xml = setText(xml, 'meta:editing-cycles', '1');
+      if (deep) {
+        xml = setText(xml, 'meta:editing-duration', 'PT0S');
+        xml = setText(xml, 'meta:editing-cycles', '1');
+      }
 
       // The same descriptive fields the Office path clears. A cleaned .odt
       // used to keep its title, subject and keywords while a cleaned .docx
       // lost them, which is a difference nobody could have guessed at from
       // the button.
-      const described = ['dc:title', 'dc:subject', 'dc:description'].some((tag) => X.text(xml, tag));
-      for (const tag of ['dc:title', 'dc:subject', 'dc:description']) xml = setText(xml, tag, '');
+      const described = deep && ['dc:title', 'dc:subject', 'dc:description'].some((tag) => X.text(xml, tag));
+      if (deep) for (const tag of ['dc:title', 'dc:subject', 'dc:description']) xml = setText(xml, tag, '');
       // Keywords are one element per keyword rather than one list, so they
       // are removed rather than emptied.
-      const hadKeywords = /<meta:keyword\b/.test(xml);
-      xml = xml.replace(/<meta:keyword\b[^>]*>[\s\S]*?<\/meta:keyword>/g, '')
-        .replace(/<meta:keyword\b[^>]*\/>/g, '');
+      const hadKeywords = deep && /<meta:keyword\b/.test(xml);
+      if (deep) {
+        xml = xml.replace(/<meta:keyword\b[^>]*>[\s\S]*?<\/meta:keyword>/g, '')
+          .replace(/<meta:keyword\b[^>]*\/>/g, '');
+      }
       if (described || hadKeywords) changes.push('Cleared the title, subject, keywords and comments fields');
 
       // And the dates, for the reason the Office path drops them: between
       // them they say when the work started, how long it ran and when it
       // stopped, which is exactly what a cleaned copy should stop saying.
-      const hadDates = /<(?:meta:creation-date|dc:date|meta:print-date)\b/.test(xml);
-      for (const tag of ['meta:creation-date', 'dc:date', 'meta:print-date']) {
-        xml = xml.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, 'g'), '')
-          .replace(new RegExp(`<${tag}\\b[^>]*/>`, 'g'), '');
+      const hadDates = deep && /<(?:meta:creation-date|dc:date|meta:print-date)\b/.test(xml);
+      if (deep) {
+        for (const tag of ['meta:creation-date', 'dc:date', 'meta:print-date']) {
+          xml = xml.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, 'g'), '')
+            .replace(new RegExp(`<${tag}\\b[^>]*/>`, 'g'), '');
+        }
       }
       if (hadDates) changes.push('Removed the created, modified and last-printed dates');
 
@@ -3506,7 +3596,7 @@ function scrubOdf(z) {
       const before = xml;
       xml = xml.replace(/<meta:user-defined\b[\s\S]*?<\/meta:user-defined>/g, '').replace(/<meta:user-defined\b[^>]*\/>/g, '');
       if (xml !== before) changes.push('Removed the custom fields');
-      changes.push('Reset the editing duration and save count');
+      if (deep) changes.push('Reset the editing duration and save count');
       data = Buffer.from(xml, 'utf8');
     } else if (name === 'content.xml' || name === 'styles.xml') {
       const xml = data.toString('utf8');

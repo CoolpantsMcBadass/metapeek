@@ -272,6 +272,40 @@ file whose entire content is the name of whoever had the document open, left
 behind by a crash or a force quit, and it gets sent on with a folder without
 anyone noticing. It can name somebody other than the sender.
 
+### Cleaning
+
+```
+node bin/metapeek.js ~/Documents/drafts --clean identity
+node bin/metapeek.js report.docx --clean history
+```
+
+Two depths, and the line between them is what removal **costs**, not how much
+of it there is.
+
+**identity** takes out who: the names, the addresses, the account behind the
+comments, the company, the camera data in the photos. Nothing it removes
+changes what the document says, how it behaves, or what it can still do. A
+citation stays live, an add-in stays registered, the editing history stays.
+
+**history** takes out who, when and how, and some of that has a price. The
+citation field codes are emptied, so a live Zotero or Mendeley link stops
+resolving and only the cached text remains. The add-in registrations go. The
+dates and the editing-session ids go, which is the point.
+
+`history` is the default when no depth is named, because that is what cleaning
+did before there was a choice.
+
+The cleaned copy is written beside the original with `(scrubbed)` in the name,
+never over it, and never over anything else: an existing file of that name
+stops the write rather than replacing it, and a file that is already a cleaned
+copy is skipped, so running over the same folder twice does not produce
+`… (scrubbed) (scrubbed).docx`.
+
+Whichever depth is used, the copy must not incriminate itself. Stripping the
+session ids once made every run fall back to a single id, so the cleaned file
+reported "one sitting, 100% of the text" and got flagged as a paste. Both
+depths are tested for raising nothing about how the file was made.
+
 ## Archives
 
 Drop a zip in and the documents inside it are read as documents, each with its

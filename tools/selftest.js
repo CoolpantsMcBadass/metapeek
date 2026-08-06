@@ -1771,6 +1771,110 @@ check('a folder reports the lock files left in it', () => {
   assert(!/~\$top\.docx\s/.test(out.stdout.split('ACROSS')[0]), 'without listing it as a document');
 });
 
+// --- two depths of cleaning ---
+console.log('\nCleaning depth');
+
+// The split is by what removal costs, not how much of it there is. Everything
+// the lighter one takes out is free; the thorough one trades a working
+// citation link and a registered add-in for the document's own history.
+check('the lighter clean takes out who, and leaves what the document does', () => {
+  const original = buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', title: 'Q3 plan',
+    created: '2026-01-05T09:00:00Z', modified: '2026-02-11T16:30:00Z',
+  });
+  const light = scrub(original, { level: 'identity' });
+  assert(light.ok, `cleaned: ${light.reason}`);
+
+  const r = analyze(light.data, { name: 'light.docx' });
+  assert(!r.people.some((p) => p.name === 'Ada Lovelace'), `the name is gone: ${JSON.stringify(r.people)}`);
+  assert(r.times.some((t) => t.label === 'Created'), 'and the dates are not');
+  const titles = r.groups.flatMap((g) => g.rows).filter((row) => row.label === 'Title');
+  assert(titles.some((row) => row.value === 'Q3 plan'), `the title describes the work, not the worker: ${JSON.stringify(titles)}`);
+});
+
+check('the thorough clean takes out when and how as well', () => {
+  const original = buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', title: 'Q3 plan',
+    created: '2026-01-05T09:00:00Z', modified: '2026-02-11T16:30:00Z',
+  });
+  const deep = scrub(original, { level: 'history' });
+  assert(deep.ok, `cleaned: ${deep.reason}`);
+
+  const r = analyze(deep.data, { name: 'deep.docx' });
+  assert(!r.people.some((p) => p.name === 'Ada Lovelace'), 'the name is gone');
+  assert(!r.times.some((t) => t.label === 'Created'), `and so are the dates: ${JSON.stringify(r.times)}`);
+  assert(!r.groups.flatMap((g) => g.rows).some((row) => row.label === 'Title' && row.value === 'Q3 plan'), 'and the title');
+});
+
+// Either depth has to leave a file that does not look tampered with. Stripping
+// the session ids once made every run fall back to one id, so the cleaned copy
+// reported "one sitting, 100% of the text" and got flagged as a paste.
+check('neither depth leaves a copy that incriminates itself', () => {
+  const original = buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' });
+  for (const level of ['identity', 'history']) {
+    const out = scrub(original, { level });
+    const r = analyze(out.data, { name: `c-${level}.docx` });
+    assert.deepStrictEqual(r.origin.map((o) => o.title), [],
+      `${level} raised nothing about how it was made: ${JSON.stringify(r.origin)}`);
+    assert.deepStrictEqual(r.anomalies.map((a) => a.title), [],
+      `${level} left no contradiction: ${JSON.stringify(r.anomalies)}`);
+  }
+});
+
+check('the report says what each depth will leave behind', () => {
+  const r = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }), { name: 'x.docx' });
+  const levels = r.scrub.levels;
+  assert(levels.identity && levels.history, 'both are described');
+  assert(levels.identity.actions.length < levels.history.actions.length, 'and the lighter one does less');
+  assert(levels.identity.leaves.some((l) => /dates|editing-session/i.test(l)),
+    `the lighter one says it keeps the history: ${JSON.stringify(levels.identity.leaves)}`);
+  assert(/citation|add-in/i.test(levels.history.summary), `and the thorough one says what it costs: ${levels.history.summary}`);
+});
+
+// The promise is that the preview is honest, so the one thing cleaning cannot
+// touch has to be in it. An address typed into the page survives every depth
+// there is, and a reader who has just been told the names are gone will
+// assume that one went with them.
+check('what cleaning cannot reach is named before the button is pressed', () => {
+  const body = '<w:document><w:body><w:p><w:r><w:t>Lead contact: r.iyengar@meridianhealth.example</w:t></w:r></w:p></w:body></w:document>';
+  const r = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', document: body }), { name: 'contact.docx' });
+  assert(r.emails.some((e) => e.address === 'r.iyengar@meridianhealth.example'), 'the address was found');
+  assert(r.scrub.leaves.some((l) => /written into the text itself/i.test(l)),
+    `and the cleaned copy says it keeps it: ${JSON.stringify(r.scrub.leaves)}`);
+
+  const out = scrub(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace', document: body }), { level: 'history' });
+  const after = analyze(out.data, { name: 'cleaned.docx' });
+  assert(after.emails.some((e) => e.address === 'r.iyengar@meridianhealth.example'),
+    'and it really does survive the deepest clean, which is why saying so matters');
+});
+
+check('an unknown depth is refused rather than treated as thorough', () => {
+  const out = scrub(buildDocx({ creator: 'Ada', lastBy: 'Ada' }), { level: 'everything' });
+  assert(!out.ok, 'refused');
+  assert(/identity or history/i.test(out.reason), `and said what it wanted: ${out.reason}`);
+  assert(scrub(buildDocx({ creator: 'Ada', lastBy: 'Ada' })).ok, 'while no argument at all still works');
+});
+
+check('cleaning writes beside the original and never over anything', () => {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metapeek-clean-'));
+  const original = nodePath.join(dir, 'memo.docx');
+  fs.writeFileSync(original, buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }));
+  const before = fs.readFileSync(original);
+
+  const first = runCli([dir, '--clean', 'identity']);
+  assert.strictEqual(first.code, 0, `ran: ${first.stderr}`);
+  assert(fs.existsSync(nodePath.join(dir, 'memo (scrubbed).docx')), 'wrote the copy');
+  assert(fs.readFileSync(original).equals(before), 'and did not touch the original');
+
+  // Twice over the same folder must not clean its own output, nor replace it.
+  const second = runCli([dir, '--clean', 'identity']);
+  assert(/already/i.test(second.stderr), `refused to redo it: ${second.stderr}`);
+  const names = fs.readdirSync(dir).sort();
+  assert.deepStrictEqual(names, ['memo (scrubbed).docx', 'memo.docx'],
+    `and left no second-generation copy: ${JSON.stringify(names)}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 check('bad arguments are refused rather than guessed at', () => {
   assert.strictEqual(runCli([namedFile, '--fail-on', 'urgent']).code, 2, 'an invented severity');
   assert.strictEqual(runCli([namedFile, '--wat']).code, 2, 'an unknown option');
