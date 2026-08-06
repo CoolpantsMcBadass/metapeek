@@ -80,6 +80,7 @@ The app registers as a **viewer** for the formats it reads, so it appears under
 | PDF | `.pdf` | Document info, XMP including Adobe's own edit history, appended revisions (earlier versions still inside), annotation authors, JavaScript, embedded files |
 | RTF | `.rtf` | The `\info` group: author, operator, edit minutes, generator |
 | Images | `.jpg .png .tiff .heic .webp` | GPS coordinates, camera and lens model, **serial numbers**, capture dates, editing software |
+| SVG | `.svg` | Editor and version, author, and the **absolute paths** Inkscape records for linked and exported bitmaps |
 
 Anything else falls back to file system details plus a scan for readable
 paths and addresses.

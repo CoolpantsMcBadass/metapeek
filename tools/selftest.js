@@ -952,6 +952,36 @@ check('a reference that leads nowhere is left out, not printed', () => {
 // great many "redacted" documents are the second half without the first, and
 // the two look identical on screen. Both mistakes here are expensive, so the
 // negative cases matter as much as the positive one.
+console.log('\nOther formats');
+
+// Inkscape records the absolute location of every linked or exported bitmap
+// and rewrites it on every save, so deleting it by hand does not keep it out.
+// An icon committed to a public repository takes the account name along.
+check('an Inkscape drawing gives up the paths it was drawn from', () => {
+  const svg = ['<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" inkscape:version="1.3.2"',
+    ' sodipodi:docbase="/Users/alovelace/Desktop/logos"><metadata><rdf:RDF><cc:Work>',
+    '<dc:creator><cc:Agent><dc:title>Ada Lovelace</dc:title></cc:Agent></dc:creator>',
+    '<dc:title>Company mark</dc:title></cc:Work></rdf:RDF></metadata>',
+    '<path d="M0 0 L10 10"/><image sodipodi:absref="/Users/alovelace/Pictures/source.png"/></svg>'].join('');
+  const r = analyze(Buffer.from(svg), { name: 'logo.svg' });
+  assert.strictEqual(r.format, 'SVG drawing', `recognised: ${r.format}`);
+  assert.strictEqual(r.producer, 'Inkscape 1.3.2', 'and the editor named');
+  assert(r.people.some((p) => p.name === 'Ada Lovelace'), 'the author');
+  assert(r.people.some((p) => p.name === 'alovelace'), `and the account out of the paths: ${JSON.stringify(r.people.map((p) => p.name))}`);
+  assert(r.leaks.some((l) => /full paths to this machine/i.test(l.title)), 'reported');
+
+  // The drawing is the drawing. Cleaning takes the bookkeeping, not the art.
+  const out = scrub(Buffer.from(svg), { level: 'identity' });
+  assert(out.ok, `cleaned: ${out.reason}`);
+  assert(/M0 0 L10 10/.test(out.data.toString()), 'the path data survives');
+  const after = analyze(out.data, { name: 'clean.svg' });
+  assert.deepStrictEqual(after.paths, [], `and the paths are gone: ${JSON.stringify(after.paths)}`);
+  assert.deepStrictEqual(after.people, [], 'along with the names');
+});
+
+// The headers carry more about the people and the machines than any document
+// property, and none of it is visible in a mail client.
+
 console.log('\nRedaction');
 
 // A one-page PDF whose content stream is exactly what is given, compressed the
