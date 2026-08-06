@@ -1934,6 +1934,15 @@ check('documents that share editing stamps are grouped, transitively', () => {
     'everything linked directly or through another file');
   assert.strictEqual(groups[0].shared, 2, 'and how much the closest pair have in common');
 
+  // A folder holding both a document and an archive containing it reads that
+  // document twice. Pairing it with itself listed one name twice and called
+  // it evidence of shared ancestry.
+  const twice = lineage([
+    { file: { name: 'memo.docx', sha256: 'aaa' }, rsids: ['AAAAAAAA', 'BBBBBBBB', 'CCCCCCCC'] },
+    { file: { name: 'memo.docx', sha256: 'aaa' }, rsids: ['AAAAAAAA', 'BBBBBBBB', 'CCCCCCCC'] },
+  ]);
+  assert.deepStrictEqual(twice, [], `the same file twice is not ancestry: ${JSON.stringify(twice)}`);
+
   // One shared stamp is not enough. A house style copied between files puts a
   // small number in common without the text having travelled.
   const weak = lineage([r('a.docx', ['AAAAAAAA', 'BBBBBBBB']), r('b.docx', ['BBBBBBBB', 'ZZZZZZZZ'])]);
