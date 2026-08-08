@@ -4,7 +4,7 @@ Drop a document in, see everything it quietly remembers: who touched it, how
 long they worked on it, and what it gives away about them.
 
 A desktop app for macOS and a web page that does the same job. Everything
-happens locally — there is no network code in either build — and your original
+happens locally, there is no network code in either build, and your original
 file is never modified.
 
 ## Using it in a browser
@@ -13,10 +13,16 @@ file is never modified.
 it works on any operating system.
 
 The page reads your file in the tab. It is served with a Content-Security-Policy
-that has `connect-src 'none'`, so the browser will not let it open a network
-connection even if it tried to: load the page, turn the network off, and it
-still works. That is a stronger promise than the desktop app can make, and it
-is the reason the web build exists.
+that has `connect-src 'none'` and every other source set to `'self'`, so the
+browser will not let it reach another host by any route it offers: load the
+page, turn the network off, and it still works. That is a stronger promise than
+the desktop app can make, and it is the reason the web build exists.
+
+There is no exception to that, deliberately. A GoatCounter visit pixel used to
+sit in `img-src`, which made the paragraph above true of connections but not of
+requests, and meant one host could tell the page had been opened. It was worth
+less than the asterisk it cost, and it is gone: no counter, no cookie, no
+third-party request of any kind.
 
 It opens light whatever your system is set to, matching the app's own default,
 with a button at the right of the toolbar to switch. The choice is remembered.
@@ -42,7 +48,34 @@ Or open a file straight away:
 ```
 npm start -- ~/Desktop/report.docx
 npm start -- fileA.docx fileB.docx     # compares the two
+npm start -- ~/Desktop/submissions     # reads the whole folder
 ```
+
+## Reading a folder
+
+The second toolbar button, File > Open Folder, or a folder dropped on the
+window. Everything under it that MetaPeek can read is parsed, and the panel
+leads with the two things that are properties of the set rather than of any
+file in it: which documents share editing-session ids, meaning text has
+travelled between them, and which names recur across the files. Each row opens
+that document's own report and comes back. The summary saves as Markdown.
+
+The same analysis the command line prints under **What a set of files says**,
+below. **The web build does this too**, through a directory input rather than
+a filesystem walk; `lib/pick.js` holds the rules for what counts as a document
+so the two builds agree on what is in a folder.
+
+## Reading for privacy, or for how it was written
+
+View > Reading For. The analysis is identical either way and nothing is
+hidden by either; only the order changes, because on a panel this narrow the
+order is what says which finding matters.
+
+**Privacy**, the default, leads with who and what the file gives away.
+**How It Was Written** leads with how the document came to exist: the signs of
+outside authorship, the editing sessions and the clock, then the dates. It is
+the order you want when the question is whether somebody wrote the thing they
+handed in.
 
 ## Building an app
 
@@ -446,6 +479,9 @@ lib/pdf.js       PDF info dictionary, XMP, structure
 lib/rtf.js       RTF \info group
 lib/image.js     EXIF, XMP and PNG chunks
 lib/analyze.js   picks a parser, derives effort, anomalies, de-duplicates
+lib/collect.js   walks a path; the app and the CLI
+lib/pick.js      what counts as a document, shared with the web build too
+lib/aggregate.js what a set of documents says that no one of them does
 lib/scrub.js     writes cleaned copies
 lib/readfile.js  reading that survives iCloud eviction and slow fetches
 renderer/        the interface, shared by both builds

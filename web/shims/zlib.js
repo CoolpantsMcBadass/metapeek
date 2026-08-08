@@ -131,16 +131,24 @@ function fixedTrees() {
 // uncompressed size is not known ahead of time and back-references have to
 // be able to read what has already been written.
 class Out {
-  constructor(hint) {
-    this.buf = new Uint8Array(Math.max(1024, hint | 0));
+  // `max` is Node's maxOutputLength, and it is checked here because room() is
+  // the one place every write path passes through. A zip entry can claim any
+  // uncompressed size it likes, so the only honest place to stop a stream that
+  // expands without end is while it is expanding.
+  constructor(hint, max) {
+    this.max = max || Infinity;
+    this.buf = new Uint8Array(Math.min(Math.max(1024, hint | 0), this.max === Infinity ? Infinity : this.max));
     this.len = 0;
   }
 
   room(n) {
+    if (this.len + n > this.max) {
+      throw new Error(`Cannot create a Buffer longer than ${this.max} bytes`);
+    }
     if (this.len + n <= this.buf.length) return;
     let size = this.buf.length;
     while (size < this.len + n) size *= 2;
-    const next = new Uint8Array(size);
+    const next = new Uint8Array(Math.min(size, this.max === Infinity ? size : this.max));
     next.set(this.buf.subarray(0, this.len));
     this.buf = next;
   }
@@ -166,9 +174,9 @@ class Out {
   }
 }
 
-function inflateRaw(data, hint) {
+function inflateRaw(data, hint, max) {
   const br = new BitReader(data);
-  const out = new Out(hint || data.length * 4);
+  const out = new Out(hint || data.length * 4, max);
 
   for (;;) {
     const final = br.bits(1);
@@ -407,11 +415,11 @@ function adler32(data) {
 
 // ---------- the Node-shaped surface lib/ calls ----------
 
-function inflateRawSync(buf) {
-  return inflateRaw(buf);
+function inflateRawSync(buf, opts) {
+  return inflateRaw(buf, 0, opts && opts.maxOutputLength);
 }
 
-function inflateSync(buf) {
+function inflateSync(buf, opts) {
   if (buf.length < 2) throw new Error('not a zlib stream');
   const cmf = buf[0];
   const flg = buf[1];
@@ -421,7 +429,7 @@ function inflateSync(buf) {
     throw new Error('not a zlib stream');
   }
   const start = (flg & 0x20) ? 6 : 2; // skip a preset dictionary id if present
-  return inflateRaw(buf.subarray(start));
+  return inflateRaw(buf.subarray(start), 0, opts && opts.maxOutputLength);
 }
 
 function deflateRawSync(buf) {

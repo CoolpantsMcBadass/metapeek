@@ -47,19 +47,6 @@ body {
   user-select: none;
 }
 
-/* The counting pixel. Kept in the layout rather than display:none, which
-   some browsers treat as a reason not to fetch an image at all, and pushed
-   out of the way where it cannot affect the page's height. */
-.tally {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  bottom: 0;
-  left: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
 /* The theme button carries both icons and shows the one you would be
    switching to, so nothing has to be redrawn in JavaScript. Swapping an
    icon button's contents from script is how its SVG gets thrown away. */

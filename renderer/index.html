@@ -33,6 +33,9 @@
     <button type="button" class="tool" id="t-open" data-tip="Open a file…">
       <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/></svg>
     </button>
+    <button type="button" class="tool" id="t-folder" data-tip="Read a whole folder…">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/><path d="M4.4 9.2h6.2M4.4 7.2h6.2"/></svg>
+    </button>
     <button type="button" class="tool" id="t-compare" data-tip="Compare two files…">
       <svg viewBox="0 0 15 15" aria-hidden="true"><rect x="1.6" y="2.6" width="5.4" height="9.8" rx="1"/><rect x="8" y="2.6" width="5.4" height="9.8" rx="1"/></svg>
     </button>
@@ -89,6 +92,9 @@
 
     <!-- Two files -->
     <section class="screen sheet hidden" id="compare"></section>
+
+    <!-- What a set of documents says that no one of them does. -->
+    <section class="screen sheet hidden" id="folder"></section>
   </main>
 
   <footer class="tray hidden" id="tray"></footer>
@@ -105,6 +111,10 @@
 <div class="veil" id="veil" aria-hidden="true">
   <p class="veil-hint" id="veil-hint">One file</p>
 </div>
+
+<!-- Asks which depth to clean to. Built in the page rather than as a native
+     sheet, because the costs of each depth need more than a line of prose. -->
+<div class="modal hidden" id="modal"></div>
 
 <div class="tip" id="tip" role="tooltip" aria-hidden="true"></div>
 

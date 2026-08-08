@@ -1940,6 +1940,65 @@ check('the table puts the worst first and says what stands out', () => {
 
 // --- what a set of files says that no one of them does ---
 
+// --- deciding what to read ---
+//
+// The walk used to live inside bin/metapeek.js, where the window could not
+// reach it. It is shared now, so what it refuses to open is worth pinning
+// down: each of these rules exists because breaking it turned reading a
+// folder into something nobody asked for.
+
+const { collectFiles } = require('../lib/collect');
+
+check('the walk keeps documents and leaves alone what is not one', () => {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metapeek-walk-'));
+  fs.writeFileSync(nodePath.join(dir, 'essay.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+  fs.writeFileSync(nodePath.join(dir, 'notes.txt'), 'not a format metapeek reads');
+  fs.writeFileSync(nodePath.join(dir, '.hidden.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+  fs.mkdirSync(nodePath.join(dir, 'node_modules'));
+  fs.writeFileSync(nodePath.join(dir, 'node_modules', 'dep.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+  fs.mkdirSync(nodePath.join(dir, 'sub'));
+  fs.writeFileSync(nodePath.join(dir, 'sub', 'nested.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+
+  const { files } = collectFiles([dir]);
+  const names = files.map((f) => nodePath.basename(f)).sort();
+  assert.deepStrictEqual(names, ['essay.docx', 'nested.docx'],
+    `a readable document and one a folder down, and nothing else: ${JSON.stringify(names)}`);
+
+  // A file named directly is read whatever it is called: the extension
+  // filter is there to keep a folder walk sane, not to refuse an instruction.
+  const direct = collectFiles([nodePath.join(dir, 'notes.txt')]);
+  assert.strictEqual(direct.files.length, 1, 'a file asked for by name is read regardless of format');
+});
+
+check('a Keynote bundle is one document, not the sixty files inside it', () => {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metapeek-bundle-'));
+  const deck = nodePath.join(dir, 'Talk.key');
+  fs.mkdirSync(deck);
+  fs.writeFileSync(nodePath.join(deck, 'slide1.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+  fs.writeFileSync(nodePath.join(deck, 'slide2.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+
+  const { files } = collectFiles([dir]);
+  assert.strictEqual(files.length, 0,
+    `the bundle is a directory with no one-file form here, so nothing is read out of it: ${JSON.stringify(files)}`);
+});
+
+check('a lock file is kept out of the documents and its name is kept', () => {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metapeek-lock-'));
+  fs.writeFileSync(nodePath.join(dir, 'essay.docx'), buildDocx({ creator: 'Ada Lovelace' }));
+  fs.writeFileSync(nodePath.join(dir, '~$essay.docx'), buildLock('Marcus Webb'));
+
+  const { files, lockFiles } = collectFiles([dir]);
+  assert.strictEqual(files.length, 1, 'the lock file is not a document');
+  assert.strictEqual(lockFiles.length, 1, 'but it is not thrown away either');
+  assert.strictEqual(lockFiles[0].owner, 'Marcus Webb', 'and it names whoever had the document open');
+});
+
+check('a path that is not there is reported rather than passed over', () => {
+  const { files, missing } = collectFiles(['/nowhere/at/all/essay.docx']);
+  assert.strictEqual(files.length, 0, 'nothing to read');
+  assert.strictEqual(missing.length, 1, 'and the caller is told, rather than shown an empty folder');
+});
+
 const { aggregate, relatedNames, lineage } = require('../lib/aggregate');
 const lockfile = require('../lib/lockfile');
 
@@ -2158,6 +2217,98 @@ check('bad arguments are refused rather than guessed at', () => {
   assert.strictEqual(runCli([namedFile, '--wat']).code, 2, 'an unknown option');
   assert.strictEqual(runCli(['--help']).code, 0, 'help is not an error');
   assert.strictEqual(runCli([]).code, 2, 'no files is a usage error');
+});
+
+// --- the headline band, and the findings under it ---
+console.log('\nExposure band');
+
+// The band is the only part of a report most people read, so it must never
+// sit below the worst finding in a way that reads as a contradiction. It used
+// to: a weighted sum put a single high finding at 3, in the same band as
+// three trivial ones, and 93 files on one Desktop said "low" directly above a
+// list beginning "HIGH".
+check('the band never undersells the worst finding beneath it', () => {
+  const named = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }), { name: 'a.docx' });
+  const { band, counts } = named.exposure;
+  assert(counts.high >= 1, `a name is a high finding: ${JSON.stringify(counts)}`);
+  assert(band !== 'low' && band !== 'clean', `and cannot be banded ${band}`);
+});
+
+// The other half of the same problem. A word every second document earns is
+// not information: a name in the author field is the single most common fact
+// about a document there is, so on its own it is "moderate" and "high" is
+// held back for a file carrying a name and something else.
+check('the top band is held back for a file that is actually unusual', () => {
+  const plain = analyze(buildDocx({ creator: 'Ada Lovelace', lastBy: 'Ada Lovelace' }), { name: 'a.docx' });
+  assert.strictEqual(plain.exposure.band, 'moderate', `a name alone: ${JSON.stringify(plain.exposure)}`);
+
+  // A name and the account name of the machine it was written on. That is a
+  // name plus something else, which is the file worth stopping over.
+  const worse = analyze(buildDocx({
+    creator: 'Ada Lovelace', lastBy: 'Ada Lovelace',
+    rels: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://x/image" Target="file:///C:\\Users\\jsmith\\Pictures\\chart.png" TargetMode="External"/>
+    </Relationships>`,
+  }), { name: 'b.docx' });
+  assert(worse.exposure.counts.high >= 2 || (worse.exposure.counts.high && worse.exposure.counts.medium),
+    `a name and an account name is more than one finding: ${JSON.stringify(worse.exposure.counts)}`);
+  assert.strictEqual(worse.exposure.band, 'high', `so it is banded high: ${JSON.stringify(worse.exposure)}`);
+});
+
+check('a file with nothing in it is still clean', () => {
+  const r = analyze(buildDocx({}), { name: 'empty.docx' });
+  if (!r.exposure.counts.high && !r.exposure.counts.medium && !r.exposure.counts.low) {
+    assert.strictEqual(r.exposure.band, 'clean', `nothing found: ${JSON.stringify(r.exposure)}`);
+  }
+});
+
+// --- a zip that lies about how big it is ---
+console.log('\nDecompression limits');
+
+// The size in the central directory is a claim by whoever wrote the file, not
+// a fact. The nesting budget used to be checked against it and then the entry
+// inflated with no ceiling at all, so a 204 KB archive declaring `size: 100`
+// allocated 200 MB before anything noticed.
+function bombZip(realBytes, declaredSize) {
+  const raw = require('zlib');
+  const big = Buffer.alloc(realBytes);
+  const bodyBytes = raw.deflateRawSync(big, { level: 9 });
+  const name = Buffer.from('inner.txt');
+  const crc = raw.crc32 ? raw.crc32(big) : 0;
+
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x800, 6);
+  local.writeUInt16LE(8, 8); local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(bodyBytes.length, 18); local.writeUInt32LE(declaredSize, 22);
+  local.writeUInt16LE(name.length, 26);
+
+  const cen = Buffer.alloc(46);
+  cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6);
+  cen.writeUInt16LE(0x800, 8); cen.writeUInt16LE(8, 10); cen.writeUInt32LE(crc, 16);
+  cen.writeUInt32LE(bodyBytes.length, 20); cen.writeUInt32LE(declaredSize, 24);
+  cen.writeUInt16LE(name.length, 28); cen.writeUInt32LE(0, 42);
+  const cd = Buffer.concat([cen, name]);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(30 + name.length + bodyBytes.length, 16);
+  return Buffer.concat([local, name, bodyBytes, cd, eocd]);
+}
+
+check('an entry is held to the budget it was read under, not the size it claims', () => {
+  const buf = bombZip(8 * 1024 * 1024, 100);
+  const z = zip.open(buf);
+  const entry = z.entries[0];
+  assert.strictEqual(entry.size, 100, 'the file claims to be tiny');
+  assert.strictEqual(z.readEntry(entry, 64 * 1024), null, 'and is refused at a budget it exceeds');
+  assert.strictEqual(z.readEntry(entry, 32 * 1024 * 1024).length, 8 * 1024 * 1024,
+    'while an honest budget still reads it in full');
+});
+
+check('a lying archive does not run away with the machine', () => {
+  const bomb = bombZip(8 * 1024 * 1024, 100);
+  const r = analyze(bomb, { name: 'hostile.zip' });
+  assert(!r.errors.length, `it is read without throwing: ${JSON.stringify(r.errors)}`);
 });
 
 runQueued().then(() => {

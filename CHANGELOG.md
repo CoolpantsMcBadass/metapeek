@@ -2,6 +2,67 @@
 
 What changed, and why it was worth changing. Newest first.
 
+## 2026-08-08
+
+### A folder is a question a single file cannot answer
+
+`lib/aggregate.js` could always say what runs through a set of documents. Only
+the terminal ever asked it, so the window read one file at a time and the most
+useful analysis in the codebase was unreachable from the app.
+
+There is now a **folder view**: the toolbar's second button, File > Open
+Folder, or a folder dropped on the window, dragged to the icon, or named on the
+command line. It leads with the two findings that are properties of the set
+rather than of any file in it. **Which documents share editing-session ids**,
+meaning text has travelled between them, which for a set of coursework is
+closer to the real question than anything one report can show. And **which
+names recur across the set**, including the ones written two ways.
+
+Each row opens that file's own report and comes back. The summary saves as
+Markdown, in the form you would attach to something.
+
+The walk itself moved out of `bin/metapeek.js` into `lib/collect.js`, so both
+surfaces refuse the same things: bundles, lock files, `node_modules`, and
+anything iCloud has evicted, which is the difference between reading a folder
+and quietly downloading a gigabyte of it.
+
+**The web build reads folders too.** A browser will not walk a directory, but
+`webkitdirectory` on a file input hands the page every file under one, already
+walked. So the page filters a flat list where the app descends a tree, and the
+rules for what counts as a document live in `lib/pick.js` where both can reach
+them: the same folder read in either build comes back with the same documents
+in it. Verified against the demo folder, both builds finding the same thirteen
+documents, the same shared-session group and the same lock file. Two of the
+app's exclusions have no meaning in a browser and are simply absent: iCloud
+eviction is a filesystem state the page cannot see, and there are no
+unopenable folders, because the browser opened them all before handing the
+list over.
+
+### Reading for privacy, or for how it was written
+
+The same analysis answers two questions, and on a panel this narrow the order
+of the sections is what says which one you are asking. View > Reading For now
+switches between them. Nothing is hidden either way; the coursework order puts
+how the document came to exist above what it gives away, and adds the editing
+session count to the card. The privacy order is unchanged and is still the
+default.
+
+### Three counts that disagreed with each other
+
+- The header said "14 findings" while counting only leaks and date conflicts.
+  The signs of **how a document was made were left out of the total**, which
+  understated it on exactly the files where they are the whole point. It now
+  counts them, the way `bin/metapeek.js` always has.
+- The card said "People: 5 named" beside a section badge reading 10. They
+  counted different things: named people, against people plus email addresses
+  plus organisations. The section is called **Names and addresses** now, which
+  is what it holds.
+- **"What does not add up"** is renamed **"Dates that contradict each other"**.
+  Every entry in it is the same claim, that two recorded facts about time
+  cannot both be true. The old title promised a verdict on the document and
+  invited the authorship findings, which live one section up, to be read into
+  it.
+
 ## 2026-08-06
 
 ### Is it redacted, or just covered?

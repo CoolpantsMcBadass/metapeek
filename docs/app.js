@@ -15,7 +15,10 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-const state = { current: null, compare: [] };
+// `lens` is which question the panel is being read for. The main process
+// owns it, because it is a saved preference and it ticks a menu; the page is
+// told what it is on load and whenever it changes.
+const state = { current: null, compare: [], folder: null, lens: 'privacy' };
 
 // A rendering fault must never leave a blank window with no explanation.
 window.addEventListener('error', (e) => reportCrash(e.error || e.message));
@@ -78,8 +81,12 @@ const plural = (n, one, many) => (n === 1 ? one : many);
 // ---------- screens ----------
 
 function show(which) {
-  for (const id of ['idle', 'busy', 'sheet', 'compare']) {
-    $(id).classList.toggle('hidden', id !== which);
+  // The web page has no folder screen: a browser cannot walk a directory, so
+  // the element is absent there rather than present and dead, the same way
+  // the window controls are. Missing screens are skipped, not assumed.
+  for (const id of ['idle', 'busy', 'sheet', 'compare', 'folder']) {
+    const node = $(id);
+    if (node) node.classList.toggle('hidden', id !== which);
   }
   // An empty tray is a bar of nothing, so it goes away rather than sitting
   // there. The comparison screen leaves it empty on purpose.
@@ -121,7 +128,7 @@ function syncChrome(which) {
   const canUncover = !!(r && r.uncover && r.uncover.available && path);
   const uncoverBtn = $('t-uncover');
   if (uncoverBtn) uncoverBtn.hidden = !canUncover;
-  setDisabled('t-save', !(r || pair.length));
+  setDisabled('t-save', !(r || pair.length || (which === 'folder' && state.folder)));
 
   const loc = $('loc');
   if (loc && path) {
@@ -145,11 +152,14 @@ function syncChrome(which) {
   cell('status-size', r && r.file ? fmtBytes(r.file.size) : '');
 }
 
-// What the file gives away and what does not add up, counted together: both
-// are things the report asks you to look at.
+// Everything the report asks you to look at, counted the way the command
+// line already counts it: what the file gives away, where its dates
+// contradict each other, and the signs of how it was made. The origin signs
+// used to be left out, which understated the total on exactly the files
+// where they are the whole point.
 function tally(r) {
   if (!r) return { all: 0, loud: 0 };
-  const items = [...(r.leaks || []), ...(r.anomalies || [])];
+  const items = [...(r.leaks || []), ...(r.anomalies || []), ...(r.origin || [])];
   return { all: items.length, loud: items.filter((f) => f.severity === 'high').length };
 }
 
@@ -163,6 +173,13 @@ function prettyDir(dir) {
 function statusFor(which, r, pair) {
   if (which === 'busy') return 'Reading…';
   if (which === 'compare' && pair.length === 2) return 'Comparing two files';
+  if (which === 'folder' && state.folder) {
+    const f = state.folder;
+    const read = f.rows.filter((row) => !row.error).length;
+    const groups = (f.across.lineage || []).length;
+    if (groups) return `${groups} ${plural(groups, 'group of documents shares', 'groups of documents share')} text`;
+    return `${read} ${plural(read, 'document', 'documents')} read, no shared text between any of them`;
+  }
   if (!r) return 'Ready';
   const { all, loud } = tally(r);
   if (loud) return `${loud} ${plural(loud, 'finding', 'findings')} worth a look`;
@@ -204,7 +221,11 @@ function toast(message, bad) {
 
 // ---------- loading ----------
 
-async function openOne(filePath) {
+// `fromFolder` says the file was opened by clicking a row in a folder
+// listing, which is the only case where there is somewhere to go back to.
+// Opening a file any other way leaves the folder behind, so the control does
+// not linger offering to return to a set nobody is looking at any more.
+async function openOne(filePath, { fromFolder = false } = {}) {
   const name = filePath.split('/').pop();
   $('busy-name').textContent = name;
   $('busy-status').textContent = '';
@@ -217,10 +238,26 @@ async function openOne(filePath) {
     toast(res.error, true);
     return;
   }
+  // Dropped, dragged or named on the command line, a folder is a folder.
+  if (res.folder) return openFolder(res.folder);
   state.current = res.report;
   state.compare = [];
+  if (!fromFolder) state.folder = null;
   renderReport(res.report);
+  if (fromFolder && state.folder) prependBackToFolder();
   show('sheet');
+}
+
+// Sits above the report rather than in the toolbar: it belongs to this
+// reading of this file, not to the app.
+function prependBackToFolder() {
+  const name = state.folder.folder.split('/').filter(Boolean).pop() || 'the folder';
+  const back = el('button', 'back-row');
+  back.type = 'button';
+  back.textContent = `‹ Back to ${name}`;
+  back.addEventListener('click', () => show('folder'));
+  const sheet = $('sheet');
+  sheet.insertBefore(back, sheet.firstChild);
 }
 
 async function openTwo(paths) {
@@ -241,6 +278,29 @@ async function openTwo(paths) {
   state.current = ra.report;
   renderCompare(ra.report, rb.report);
   show('compare');
+}
+
+// Reading a folder is the one thing here that takes visible time, so the busy
+// screen names the folder and the main process counts the files off as it
+// goes, through the same status channel a slow iCloud fetch uses.
+async function openFolder(folderPath) {
+  const name = folderPath.split('/').filter(Boolean).pop() || folderPath;
+  $('busy-name').textContent = name;
+  $('busy-status').textContent = '';
+  setTitle(name);
+  show('busy');
+
+  const res = await window.metapeek.analyzeFolder(folderPath);
+  if (!res.ok) {
+    show('idle');
+    toast(res.error, true);
+    return;
+  }
+  state.folder = res;
+  state.current = null;
+  state.compare = [];
+  renderFolder(res);
+  show('folder');
 }
 
 // A file dragged from somewhere without a real path still has its bytes.
@@ -361,16 +421,23 @@ function renderReport(r) {
   root.appendChild(header(r));
   root.appendChild(glance(r));
 
-  const built = [
-    originSec(r),
-    peopleSec(r),
-    effortSec(r),
-    exposureSec(r),
-    oddSec(r),
-    timelineSec(r),
-    notesSec(r),
-    fieldsSec(r),
-  ].filter(Boolean);
+  // Same sections either way. Which question the panel is being read for
+  // decides which of them the eye lands on first, and on a panel this narrow
+  // that is the whole of the difference between the two readings.
+  const byName = {
+    origin: originSec(r),
+    people: peopleSec(r),
+    effort: effortSec(r),
+    exposure: exposureSec(r),
+    odd: oddSec(r),
+    timeline: timelineSec(r),
+    notes: notesSec(r),
+    fields: fieldsSec(r),
+  };
+  const order = state.lens === 'coursework'
+    ? ['origin', 'effort', 'odd', 'timeline', 'people', 'exposure', 'notes', 'fields']
+    : ['origin', 'people', 'effort', 'exposure', 'odd', 'timeline', 'notes', 'fields'];
+  const built = order.map((k) => byName[k]).filter(Boolean);
 
   built.forEach((sec) => root.appendChild(sec));
 
@@ -442,6 +509,40 @@ function lifeStrip(r) {
   return [strip, ends];
 }
 
+// The card is built in one order and read in another. Under the coursework
+// lens the rows that answer "did the text arrive here or come from somewhere
+// else" go to the top, and the two rows that say nothing about that go to the
+// bottom rather than away: a tool that quietly drops a fact is worse than one
+// that puts it last.
+//
+// Anything not named keeps the order it was built in, so a row added later
+// appears somewhere sensible without having to be listed here twice.
+const GLANCE_ORDER = {
+  coursework: [
+    'How it was made',
+    'Largest single sitting',
+    'Editing sessions',
+    'Written elsewhere',
+    'Time spent editing',
+    'Words',
+    'First to last edit',
+    'People',
+    'Tools used',
+  ],
+  privacy: [],
+};
+
+function orderGlance(rows) {
+  const wanted = GLANCE_ORDER[state.lens];
+  if (!wanted || !wanted.length) return;
+  const rank = (key) => {
+    const at = wanted.indexOf(key);
+    return at === -1 ? wanted.length : at;
+  };
+  // Stable: rows the lens says nothing about keep their built order.
+  rows.sort((a, b) => rank(a[0]) - rank(b[0]));
+}
+
 // The block that answers the ordinary questions without anything being
 // opened. Everything here is a plain fact with no explanation attached; the
 // sections below hold the reasoning, and they all start shut.
@@ -460,6 +561,7 @@ function glance(r) {
   // in a column it wants to be a value.
   if (e.humanTime) add('Time spent editing', e.minutes === 0 ? 'None recorded' : e.humanTime);
   if (s.words) add('Words', s.words.toLocaleString());
+  if (e.textSessions) add('Editing sessions', e.textSessions, e.textSessions === 1 ? 'hot' : null);
 
   // The count of editing sessions is not the finding — how concentrated the
   // text is within them is. A document built up by hand has no session
@@ -497,6 +599,8 @@ function glance(r) {
   }
 
   if (!rows.length) return el('div', 'glance-empty');
+
+  orderGlance(rows);
 
   // A file can trip several hot rows at once, and setting them all in display
   // type makes the card shout in three directions. Only the first is given the
@@ -542,9 +646,13 @@ function originSec(r) {
 function peopleSec(r) {
   if (!r.people.length && !r.emails.length && !r.orgs.length) return null;
 
+  // The count here is names, addresses and organisations together, which is
+  // not the same population as the card's "People" row: that one counts only
+  // people whose names look real. Two different numbers under one word read
+  // as a contradiction, so the section is named for what it actually holds.
   const real = r.people.filter((p) => !p.generic).length;
   const listed = r.people.length + r.emails.length + r.orgs.length;
-  const { root, body } = section('People', listed, { tone: real ? 'hot' : null });
+  const { root, body } = section('Names and addresses', listed, { tone: real ? 'hot' : null });
 
   r.people.forEach((person) => {
     const row = el('div', 'who');
@@ -656,9 +764,13 @@ function exposureSec(r) {
   return root;
 }
 
+// Every entry in this list is the same kind of claim: two recorded facts
+// about time that cannot both be true. Nothing here is about authorship, so
+// the old title ("What does not add up") promised more than the section
+// delivers and invited it to be read as a verdict on the document.
 function oddSec(r) {
   if (!r.anomalies.length) return null;
-  const { root, body } = section('What does not add up', r.anomalies.length, { tone: 'warm' });
+  const { root, body } = section('Dates that contradict each other', r.anomalies.length, { tone: 'warm' });
   r.anomalies.forEach((a) => body.appendChild(finding(a, { plain: true })));
   return root;
 }
@@ -770,13 +882,93 @@ function markBusy(btn, label) {
   };
 }
 
+// The two depths differ in what removal costs, not in how much of it there
+// is, so the choice cannot be made from a tooltip. This asks with both costs
+// written out, at the moment the cost is actually paid, and defaults to the
+// thorough one because that is what cleaning did before there was a choice.
+function askDepth(r) {
+  const levels = r.scrub && r.scrub.levels;
+  // A format whose scrubber has only one depth, or an older report, goes
+  // straight through rather than being asked a question with one answer.
+  if (!levels || !levels.identity || !levels.history) return Promise.resolve('history');
+
+  return new Promise((resolve) => {
+    let chosen = 'history';
+    const root = $('modal');
+    root.textContent = '';
+
+    const box = el('div', 'modal-box');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', 'modal-title');
+
+    const title = el('h2', 'modal-title', 'Save a cleaned copy');
+    title.id = 'modal-title';
+    box.appendChild(title);
+    box.appendChild(el('p', 'modal-sub', 'Your original file is not changed. The two depths differ in what taking something out costs you.'));
+
+    const opts = el('div', 'modal-opts');
+    for (const key of ['identity', 'history']) {
+      const lv = levels[key];
+      const label = el('label', 'modal-opt');
+      const radio = el('input');
+      radio.type = 'radio';
+      radio.name = 'depth';
+      radio.value = key;
+      radio.checked = key === chosen;
+      radio.addEventListener('change', () => { chosen = key; });
+      label.appendChild(radio);
+      const body = el('span', 'modal-opt-body');
+      body.appendChild(el('span', 'modal-opt-name', lv.label));
+      body.appendChild(el('span', 'modal-opt-why', lv.summary));
+      const left = (lv.leaves || []).length;
+      if (left) body.appendChild(el('span', 'modal-opt-left', `${left} ${plural(left, 'thing', 'things')} left in place afterwards.`));
+      label.appendChild(body);
+      opts.appendChild(label);
+    }
+    box.appendChild(opts);
+
+    const row = el('div', 'modal-row');
+    const cancel = el('button', 'btn', 'Cancel');
+    cancel.type = 'button';
+    const go = el('button', 'btn btn-key', 'Save…');
+    go.type = 'button';
+    row.appendChild(cancel);
+    row.appendChild(go);
+    box.appendChild(row);
+    root.appendChild(box);
+
+    const close = (value) => {
+      document.removeEventListener('keydown', onKey, true);
+      root.classList.add('hidden');
+      root.textContent = '';
+      resolve(value);
+    };
+    // Escape has to close this before anything else sees it, or the panel
+    // behind carries on responding to a window it can no longer be reached.
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(null); }
+      else if (e.key === 'Enter') { e.stopPropagation(); close(chosen); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    cancel.addEventListener('click', () => close(null));
+    go.addEventListener('click', () => close(chosen));
+    root.addEventListener('click', (e) => { if (e.target === root) close(null); });
+
+    root.classList.remove('hidden');
+    go.focus();
+  });
+}
+
 async function doScrub(r, btn) {
   if (!r.file.path) {
     toast('This file was opened without a location on disk, so it cannot be cleaned.', true);
     return;
   }
+  const level = await askDepth(r);
+  if (!level) return;
   const done = markBusy(btn, 'Cleaning…');
-  const res = await window.metapeek.scrubFile(r.file.path);
+  const res = await window.metapeek.scrubFile(r.file.path, level);
   done();
   if (res.cancelled) return;
   if (!res.ok) {
@@ -784,7 +976,11 @@ async function doScrub(r, btn) {
     return;
   }
   const n = (res.changes || []).length;
-  const left = (r.scrub && r.scrub.leaves && r.scrub.leaves.length) || 0;
+  // What is left depends on the depth that was actually run, not on the
+  // thorough one: the lighter clean deliberately keeps the whole history, and
+  // saying otherwise here would undo the point of having asked.
+  const chosenLevel = (r.scrub && r.scrub.levels && r.scrub.levels[level]) || r.scrub || {};
+  const left = (chosenLevel.leaves && chosenLevel.leaves.length) || 0;
   const parts = [`Cleaned copy saved as ${res.savedTo.split('/').pop()}`];
   if (n) parts.push(`${n} ${plural(n, 'thing', 'things')} removed`);
   // The count that stays is the half worth saying out loud. On its own,
@@ -918,7 +1114,269 @@ function sameOrigin(a, b) {
   return 'These two files share no origin ID and no names in common.';
 }
 
+// ---------- folder ----------
+//
+// A folder answers a question no single report can: what runs through a set
+// of documents. lib/aggregate.js has been able to answer it since it was
+// written, but only the terminal ever asked, so the window could be pointed
+// at one file at a time and the most useful thing in the codebase was
+// unreachable from it.
+//
+// Two findings here cannot be got any other way. Which documents share
+// editing-session ids, meaning text has travelled between them; and which
+// names recur across the set, meaning one person is behind files that do not
+// say so. Both are properties of the set, not of any file in it.
+
+// Worst first, so a set of thirty opens on the ones worth reading. A file
+// that could not be read sorts to the bottom rather than to the top: it is a
+// gap in the evidence, not evidence.
+const ORIGIN_RANK = { high: 3, medium: 2, low: 1 };
+
+function folderOrder(rows) {
+  return [...rows].sort((a, b) => {
+    if (a.error && !b.error) return 1;
+    if (b.error && !a.error) return -1;
+    const rank = (ORIGIN_RANK[(b.origin || {}).severity] || 0) - (ORIGIN_RANK[(a.origin || {}).severity] || 0);
+    if (rank) return rank;
+    return (b.largestBlockShare || 0) - (a.largestBlockShare || 0);
+  });
+}
+
+function folderGlance(data) {
+  const wrap = el('div', 'glance');
+  const rows = [];
+  const add = (key, value, tone) => {
+    if (value == null || value === '') return;
+    rows.push([key, String(value), tone]);
+  };
+
+  const read = data.rows.filter((r) => !r.error).length;
+  add('Documents read', read);
+
+  // The count that answers the question the folder was opened for.
+  const flagged = data.rows.filter((r) => ORIGIN_RANK[(r.origin || {}).severity] >= 2).length;
+  add('Signs of outside writing', flagged ? `${flagged} of ${read}` : 'None', flagged ? 'hot' : null);
+
+  const groups = (data.across.lineage || []).length;
+  add('Documents sharing text', groups
+    ? `${groups} ${plural(groups, 'group', 'groups')}`
+    : 'No two of them', groups ? 'hot' : null);
+
+  const people = (data.across.people || []).length;
+  if (people) add('Names across the set', people);
+
+  if (data.across.lockFileCount) {
+    add('Open in Word elsewhere', `${data.across.lockFileCount} ${plural(data.across.lockFileCount, 'file', 'files')}`);
+  }
+
+  let spentLead = false;
+  rows.forEach(([key, value, tone]) => {
+    const line = el('div', 'gl');
+    line.appendChild(el('span', 'gl-key', key));
+    line.appendChild(el('span', 'lead'));
+    let cls = `gl-val${tone ? ` ${tone}` : ''}`;
+    if (tone === 'hot' && !spentLead) {
+      cls += ' gl-lead';
+      spentLead = true;
+    }
+    line.appendChild(el('span', cls, value));
+    wrap.appendChild(line);
+  });
+  return wrap;
+}
+
+// The one finding worth opening the section for, so it starts open.
+function lineageSec(data) {
+  const groups = data.across.lineage || [];
+  if (!groups.length) return null;
+  const { root, body } = section('Documents sharing text', groups.length, { tone: 'hot', open: true });
+
+  body.appendChild(el('p', 'sec-lede',
+    'Word stamps every editing session with a random 32-bit id and leaves the whole table in the file. The ids travel with text that is copied between documents, so files holding several of the same ones have content in common. This is not a measure of similar wording: it is the same text, carried across.'));
+
+  groups.forEach((g) => {
+    const row = el('div', 'who');
+    const top = el('div', 'who-top');
+    top.appendChild(el('span', 'who-name', `${g.files.length} documents`));
+    top.appendChild(el('span', 'who-role', `${g.shared} session ${plural(g.shared, 'id', 'ids')} in common`));
+    row.appendChild(top);
+    const list = el('p', 'who-sub');
+    list.appendChild(el('span', 'work', g.files.join(' · ')));
+    row.appendChild(list);
+    body.appendChild(row);
+  });
+  return root;
+}
+
+function namesSec(data) {
+  const people = data.across.people || [];
+  const related = data.across.related || { sameSpelling: [], sameSurname: [] };
+  if (!people.length && !related.sameSpelling.length) return null;
+  const { root, body } = section('Names across the set', people.length);
+
+  // A folder of coursework holds a dozen names because a dozen people wrote
+  // the documents in it. What says something is one name on several files,
+  // or two spellings of one person.
+  related.sameSpelling.forEach((group) => {
+    const row = el('div', 'who');
+    const top = el('div', 'who-top');
+    top.appendChild(el('span', 'who-name', group.join(' = ')));
+    top.appendChild(el('span', 'who-role', 'one name, written two ways'));
+    row.appendChild(top);
+    body.appendChild(row);
+  });
+  related.sameSurname.forEach((group) => {
+    const row = el('div', 'who');
+    const top = el('div', 'who-top');
+    top.appendChild(el('span', 'who-name', group.join(' · ')));
+    top.appendChild(el('span', 'who-role', 'same surname, possibly unrelated'));
+    row.appendChild(top);
+    body.appendChild(row);
+  });
+
+  people.forEach((p) => {
+    const row = el('div', 'who');
+    const top = el('div', 'who-top');
+    top.appendChild(el('span', 'who-name', p.value));
+    top.appendChild(el('span', 'who-role', `on ${p.count} ${plural(p.count, 'file', 'files')}`));
+    row.appendChild(top);
+    body.appendChild(row);
+  });
+  return root;
+}
+
+// One line per document, and clicking it opens that file's own report. The
+// row carries the numbers the set is compared on and nothing else; everything
+// else is a click away rather than crammed into a panel this narrow.
+function filesSec(data) {
+  const ordered = folderOrder(data.rows);
+  const { root, body } = section('Every document', ordered.length, { open: true });
+
+  ordered.forEach((r) => {
+    const row = el('button', 'who file-row');
+    row.type = 'button';
+    const top = el('div', 'who-top');
+    top.appendChild(el('span', 'who-name', r.name));
+    if (r.error) {
+      top.appendChild(el('span', 'who-role', 'could not be read'));
+      row.appendChild(top);
+      row.appendChild(el('p', 'who-sub', r.error));
+    } else {
+      if (r.origin) {
+        const tag = el('span', `who-role${ORIGIN_RANK[r.origin.severity] >= 2 ? ' flag-hot' : ''}`, r.origin.short);
+        top.appendChild(tag);
+      }
+      row.appendChild(top);
+
+      const bits = [];
+      if (r.words) bits.push(`${r.words.toLocaleString()} words`);
+      if (r.humanTime) bits.push(r.minutes === 0 ? 'no editing time' : r.humanTime);
+      if (r.largestBlockShare != null) bits.push(`${Math.round(r.largestBlockShare * 100)}% in one sitting`);
+      if (r.textSessions) bits.push(`${r.textSessions} ${plural(r.textSessions, 'session', 'sessions')}`);
+      // Every name on a file is in that file's own report. The row wants
+      // enough to recognise whose work this is, not the whole list: five
+      // names wrapped a row onto four lines and buried the numbers beside it.
+      if (r.people.length) {
+        bits.push(r.people.length > 3
+          ? `${r.people.slice(0, 3).join(', ')} and ${r.people.length - 3} more`
+          : r.people.join(', '));
+      }
+      if (bits.length) {
+        const sub = el('p', 'who-sub');
+        sub.appendChild(el('span', 'work', bits.join(' · ')));
+        row.appendChild(sub);
+      }
+    }
+    row.addEventListener('click', () => openOne(r.path, { fromFolder: true }));
+    body.appendChild(row);
+  });
+  return root;
+}
+
+function skippedSec(data) {
+  const s = data.skipped || {};
+  const lines = [];
+  if (s.overCap) lines.push(`${s.overCap} more ${plural(s.overCap, 'file was', 'files were')} found than this window reads at once, and ${plural(s.overCap, 'it was', 'they were')} left out. The command line has no such limit.`);
+  if (s.evicted) lines.push(`${s.evicted} ${plural(s.evicted, 'file lives', 'files live')} only in iCloud on this Mac. Reading ${plural(s.evicted, 'it', 'them')} would download ${plural(s.evicted, 'it', 'them')} first, so ${plural(s.evicted, 'it was', 'they were')} skipped.`);
+  if (s.unreadable) lines.push(`${s.unreadable} ${plural(s.unreadable, 'folder', 'folders')} could not be opened.`);
+  if (!lines.length) return null;
+  const { root, body } = section('What was left out', lines.length, { tone: 'warm' });
+  lines.forEach((t) => body.appendChild(el('p', 'note-line', t)));
+  return root;
+}
+
+function renderFolder(data) {
+  const root = $('folder');
+  root.textContent = '';
+
+  const name = data.folder.split('/').filter(Boolean).pop() || data.folder;
+  const head = el('div', 'head');
+  head.appendChild(el('h1', 'head-name', name));
+  const read = data.rows.filter((r) => !r.error).length;
+  head.appendChild(el('p', 'head-sub', `${read} ${plural(read, 'document', 'documents')} read`));
+  root.appendChild(head);
+
+  root.appendChild(folderGlance(data));
+  [lineageSec(data), namesSec(data), filesSec(data), skippedSec(data)]
+    .filter(Boolean)
+    .forEach((s) => root.appendChild(s));
+}
+
 // ---------- export ----------
+
+// What the set says, in the form somebody would attach to a case file. The
+// per-document rows are the numbers the set is compared on, not the whole of
+// each report: a report for one file is saved from that file's own screen.
+function folderMarkdown(data) {
+  const L = [];
+  const name = data.folder.split('/').filter(Boolean).pop() || data.folder;
+  const read = data.rows.filter((r) => !r.error).length;
+  L.push(`# ${name}`, '', `${read} ${plural(read, 'document', 'documents')} read from \`${data.folder}\``, '');
+
+  const groups = data.across.lineage || [];
+  L.push('## Documents sharing text', '');
+  if (!groups.length) {
+    L.push('No two documents in this set share editing-session ids.', '');
+  } else {
+    L.push('Word stamps every editing session with a random 32-bit id and leaves the table in the file. The ids travel with text copied between documents, so the files below hold text in common.', '');
+    groups.forEach((g) => {
+      L.push(`- **${g.files.length} documents**, ${g.shared} session ${plural(g.shared, 'id', 'ids')} in common: ${g.files.join(', ')}`);
+    });
+    L.push('');
+  }
+
+  const people = data.across.people || [];
+  if (people.length) {
+    L.push('## Names across the set', '', '| Name | Files |', '| --- | --- |');
+    people.forEach((p) => L.push(`| ${p.value} | ${p.count} |`));
+    L.push('');
+    const related = data.across.related || { sameSpelling: [], sameSurname: [] };
+    related.sameSpelling.forEach((g) => L.push(`- ${g.join(' = ')} are one name written two ways.`));
+    related.sameSurname.forEach((g) => L.push(`- ${g.join(', ')} share a surname, which may mean nothing.`));
+    if (related.sameSpelling.length || related.sameSurname.length) L.push('');
+  }
+
+  L.push('## Every document', '', '| File | Words | Editing time | Largest sitting | Sessions | Sign |', '| --- | --- | --- | --- | --- | --- |');
+  folderOrder(data.rows).forEach((r) => {
+    if (r.error) {
+      L.push(`| ${r.name} | — | — | — | — | could not be read: ${r.error} |`);
+      return;
+    }
+    const share = r.largestBlockShare != null ? `${Math.round(r.largestBlockShare * 100)}%` : '—';
+    L.push(`| ${r.name} | ${r.words ? r.words.toLocaleString() : '—'} | ${r.humanTime || '—'} | ${share} | ${r.textSessions ?? '—'} | ${r.origin ? `${r.origin.short} (${SEV_WORD[r.origin.severity]})` : '—'} |`);
+  });
+  L.push('');
+
+  const s = data.skipped || {};
+  if (s.overCap || s.evicted || s.unreadable) {
+    L.push('## What was left out', '');
+    if (s.overCap) L.push(`- ${s.overCap} files beyond the ${read + s.overCap - (s.evicted || 0)}-file ceiling this window reads at once.`);
+    if (s.evicted) L.push(`- ${s.evicted} files that live only in iCloud on this Mac.`);
+    if (s.unreadable) L.push(`- ${s.unreadable} folders that could not be opened.`);
+    L.push('');
+  }
+  return L.join('\n');
+}
 
 function toMarkdown(r) {
   const L = [];
@@ -931,7 +1389,7 @@ function toMarkdown(r) {
   }
 
   if (r.people.length || r.emails.length || r.orgs.length) {
-    L.push('## Everyone who has touched it', '', '| Name | What they did | Contribution | Found in |', '| --- | --- | --- | --- |');
+    L.push('## Names and addresses', '', '| Name | What they did | Contribution | Found in |', '| --- | --- | --- | --- |');
     r.people.forEach((p) => {
       const work = [];
       if (p.changes) work.push(`${p.changes} tracked changes`);
@@ -982,7 +1440,7 @@ function toMarkdown(r) {
   }
 
   if (r.anomalies.length) {
-    L.push('## What does not add up', '');
+    L.push('## Dates that contradict each other', '');
     r.anomalies.forEach((a) => L.push(`### ${a.title}`, '', a.detail, ''));
   }
 
@@ -1007,6 +1465,15 @@ function toMarkdown(r) {
 }
 
 async function saveReport(kind) {
+  // On the folder screen there is no single report to save, and the thing
+  // worth saving is the summary across the set.
+  if (!state.current && state.folder) {
+    const text = kind === 'json' ? JSON.stringify(state.folder, null, 2) : folderMarkdown(state.folder);
+    const base = state.folder.folder.split('/').filter(Boolean).pop() || 'folder';
+    const out = await window.metapeek.saveText(text, `${base} — across the set.${kind === 'json' ? 'json' : 'md'}`);
+    if (out.ok) toast(`Saved to ${out.savedTo.split('/').pop()}`);
+    return;
+  }
   const r = state.current;
   if (!r) {
     toast('Open a file first.', true);
@@ -1022,6 +1489,11 @@ async function saveReport(kind) {
 async function pickOne() {
   const paths = await window.metapeek.pickFiles(false);
   if (paths.length) openOne(paths[0]);
+}
+
+async function pickFolder() {
+  const dir = await window.metapeek.pickFolder();
+  if (dir) openFolder(dir);
 }
 
 async function pickCompare() {
@@ -1098,6 +1570,7 @@ function bind(id, event, handler) {
 }
 
 bind('t-open', 'click', pickOne);
+bind('t-folder', 'click', pickFolder);
 bind('t-compare', 'click', pickCompare);
 bind('t-save', 'click', () => saveReport('md'));
 bind('t-uncover', 'click', (e) => {
@@ -1153,7 +1626,8 @@ function hideTip() {
 }
 
 function restoreStatus() {
-  const which = ['sheet', 'compare', 'busy'].find((id) => !$(id).classList.contains('hidden'));
+  const which = ['sheet', 'compare', 'folder', 'busy']
+    .find((id) => $(id) && !$(id).classList.contains('hidden'));
   const r = which === 'sheet' ? state.current : null;
   setStatus(statusFor(which || 'idle', r, state.compare), tally(r).loud > 0);
 }
@@ -1180,6 +1654,7 @@ document.addEventListener('mousedown', hideTip);
 
 window.metapeek.onMenu((action) => {
   if (action === 'open') pickOne();
+  if (action === 'open-folder') pickFolder();
   if (action === 'compare') pickCompare();
   if (action === 'save-markdown') saveReport('md');
   if (action === 'save-json') saveReport('json');
@@ -1194,3 +1669,14 @@ window.metapeek.onOpenPair((pair) => openTwo(pair));
 
 // Slow reads report progress rather than sitting silent.
 window.metapeek.onStatus((text) => { $('busy-status').textContent = text; });
+
+// Changing the lens re-reads what is already on the bench rather than asking
+// for the file again: the analysis is identical either way, and only the
+// order it is presented in has changed.
+if (window.metapeek.onLens) {
+  window.metapeek.onLens((lens) => {
+    if (lens === state.lens) return;
+    state.lens = lens;
+    if (state.current && !$('sheet').classList.contains('hidden')) renderReport(state.current);
+  });
+}

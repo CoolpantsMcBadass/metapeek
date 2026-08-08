@@ -523,6 +523,14 @@ __define("lib/zip.js", function (module, exports, require) {
 // most of what MetaPeek understands.
 const zlib = require('zlib');
 
+// A ceiling on what one entry may inflate to. The size in the central
+// directory is a claim by whoever wrote the file, not a fact: a 204 KB zip
+// declaring `size: 100` inflates to 200 MB quite happily, so any budget
+// checked against the declared size is checked against a number the file
+// chose. This is enforced by zlib itself, during the inflate, which is the
+// only place it cannot be lied to.
+const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+
 const SIG_EOCD = 0x06054b50;
 const SIG_EOCD64_LOC = 0x07064b50;
 const SIG_EOCD64 = 0x06064b50;
@@ -585,13 +593,16 @@ class ZipFile {
   has(name) { return this.byName.has(name); }
   names() { return this.entries.map((e) => e.name); }
 
-  read(name) {
+  read(name, limit) {
     const e = this.byName.get(name);
     if (!e) return null;
-    return this.readEntry(e);
+    return this.readEntry(e, limit);
   }
 
-  readEntry(e) {
+  // `limit` caps what this entry may inflate to. An entry that exceeds it
+  // comes back null, the same as one that is corrupt: both mean "there is
+  // nothing here this can safely read", and every caller already handles it.
+  readEntry(e, limit) {
     const buf = this.buf;
     const off = e.headerOffset;
     if (off + 30 > buf.length || buf.readUInt32LE(off) !== SIG_LOC) return null;
@@ -603,18 +614,21 @@ class ZipFile {
     const end = start + e.compressedSize;
     if (end > buf.length) return null;
     const raw = buf.subarray(start, end);
+    const maxOutputLength = Math.max(1, Math.min(limit || MAX_ENTRY_BYTES, MAX_ENTRY_BYTES));
     try {
+      // Stored entries cannot expand: what is on disk is the whole of it.
       if (e.method === 0) return Buffer.from(raw);
-      if (e.method === 8) return zlib.inflateRawSync(raw);
-      if (e.method === 9) return zlib.inflateRawSync(raw); // deflate64, usually close enough to fail loudly
+      // deflate64 is close enough to deflate to be worth trying, and to fail
+      // loudly rather than quietly when it is not.
+      if (e.method === 8 || e.method === 9) return zlib.inflateRawSync(raw, { maxOutputLength });
       return null;
     } catch {
       return null;
     }
   }
 
-  readText(name) {
-    const b = this.read(name);
+  readText(name, limit) {
+    const b = this.read(name, limit);
     if (!b) return null;
     // Strip a UTF-8 BOM; Word writes one on some parts.
     if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return b.subarray(3).toString('utf8');
@@ -5071,10 +5085,14 @@ function readInside(z, report, meta) {
     if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.split('/').pop().startsWith('.')) continue;
     const ext = (name.split('.').pop() || '').toLowerCase();
     if (!READABLE_EXT.has(ext) || name === ext) continue;
+    // The declared size is a hint worth taking when it rules an entry out
+    // cheaply, but it is written by whoever made the file and can say
+    // anything. The budget is therefore also handed to the reader, which
+    // enforces it while inflating, where the file cannot argue with it.
     if ((entry.size || 0) > budget.bytes) { report.nestTruncated = true; continue; }
 
-    const data = z.readEntry(entry);
-    if (!data) continue;
+    const data = z.readEntry(entry, budget.bytes);
+    if (!data) { report.nestTruncated = true; continue; }
     budget.files -= 1;
     budget.bytes -= data.length;
 
@@ -5509,17 +5527,42 @@ function exposure(report) {
       report.orgs[0].source, 'Clear it in File > Info > Properties.');
   }
 
+  // The band is set by the worst finding, and only then nudged upwards by how
+  // many there are.
+  //
+  // It used to be a plain weighted sum, which made a single high finding score
+  // 3 and land in the same band as three trivial ones. On one Desktop that put
+  // 93 files with a name in them, tax returns among them, under the word
+  // "low", directly above a list beginning "HIGH". The headline is the only
+  // part most people read, so it cannot disagree with the findings under it.
+  //
+  // A sum also rewards formats that are simply chattier: a .docx emits more
+  // findings than a PDF carrying exactly the same facts, which made the bands
+  // incomparable across formats while looking as though they were not.
   const weight = { high: 3, medium: 2, low: 1, info: 0 };
   const score = report.leaks.reduce((n, l) => n + (weight[l.severity] || 0), 0);
-  report.exposure = {
-    score,
-    band: score === 0 ? 'clean' : score <= 3 ? 'low' : score <= 8 ? 'moderate' : 'high',
-    counts: {
-      high: report.leaks.filter((l) => l.severity === 'high').length,
-      medium: report.leaks.filter((l) => l.severity === 'medium').length,
-      low: report.leaks.filter((l) => l.severity === 'low').length,
-    },
+  const counts = {
+    high: report.leaks.filter((l) => l.severity === 'high').length,
+    medium: report.leaks.filter((l) => l.severity === 'medium').length,
+    low: report.leaks.filter((l) => l.severity === 'low').length,
   };
+
+  // The top band is held back for a file that is unusual, because a word
+  // every second document earns is not information. A name in the author
+  // field is a high finding and it is also the single most common fact about
+  // a document there is: 156 of the 301 files on one Desktop had one and
+  // nothing else worth saying. Those are "moderate". "High" means a name and
+  // something else: the addresses, the account behind the paths, the covered
+  // text. That is the file actually worth stopping over.
+  let band;
+  if (!counts.high && !counts.medium && !counts.low) band = 'clean';
+  else if (counts.high >= 2 || (counts.high && counts.medium)) band = 'high';
+  else if (counts.high) band = 'moderate';
+  else if (counts.medium >= 3) band = 'high';
+  else if (counts.medium) band = 'moderate';
+  else band = counts.low >= 3 ? 'moderate' : 'low';
+
+  report.exposure = { score, band, counts };
 }
 
 const BAND_LINE = {
@@ -5673,6 +5716,384 @@ const READABLE_EXT = new Set([
 ]);
 
 module.exports = { analyze, humanDuration, READABLE_EXT };
+
+});
+
+__define("lib/pick.js", function (module, exports, require) {
+'use strict';
+// What counts as a document worth reading, and what does not.
+//
+// Two different things do the walking. In the app it is lib/collect.js with
+// the filesystem in front of it; in the browser it is a directory input,
+// which hands the page a flat list of files that have already been walked.
+// Neither one gets to decide these rules on its own: a folder read on the
+// page and the same folder read in the app have to come back with the same
+// documents in them, or the two builds are quietly different tools.
+//
+// So the rules live here, with no filesystem and no DOM, and both callers
+// ask this module.
+
+const path = require('path');
+
+// Folders that are never documents, and would otherwise take far longer to
+// walk than the documents beside them.
+const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', 'dist', 'out', 'build']);
+
+// On macOS a document is not always a file. Keynote, Pages and Numbers can
+// each save as a bundle: a folder the Finder draws as one icon. Walking into
+// one turns a single presentation into sixty rows of its own placeholder art,
+// which is the opposite of what reading a folder is for.
+//
+// lib/iwork.js reads the one-file form of all three. The bundle form is a
+// directory, so there is no archive to open, and it is skipped as one item
+// rather than rummaged through.
+const BUNDLE_EXT = new Set([
+  'key', 'pages', 'numbers', 'app', 'rtfd', 'band', 'photoslibrary',
+  'fcpbundle', 'imovielibrary', 'sparsebundle', 'framework', 'bundle', 'download',
+]);
+
+const extOf = (name) => path.extname(name).slice(1).toLowerCase();
+
+// A directory the walk should not descend into.
+function skipDir(name) {
+  return SKIP_DIRS.has(name) || BUNDLE_EXT.has(extOf(name));
+}
+
+// A file worth opening, by name alone. `readable` is the set of extensions
+// the parsers handle, passed in rather than imported so this module stays
+// free of everything else.
+function wantFile(name, readable, { all = false } = {}) {
+  if (name.startsWith('.')) return false;
+  return all || readable.has(extOf(name));
+}
+
+// The browser's directory input gives every file a relative path with the
+// folders already flattened into it, so the decision the app makes while
+// descending has to be made here in one go instead. Any segment that the app
+// would have refused to enter refuses the whole file.
+function skipRelative(relativePath) {
+  const parts = String(relativePath || '').split('/');
+  // The last segment is the file; every one before it is a folder.
+  return parts.slice(0, -1).some((seg) => seg && (seg.startsWith('.') || skipDir(seg)));
+}
+
+module.exports = { SKIP_DIRS, BUNDLE_EXT, extOf, skipDir, wantFile, skipRelative };
+
+});
+
+__define("lib/lockfile.js", function (module, exports, require) {
+'use strict';
+// Word, Excel and PowerPoint write a companion file beside a document while
+// it is open, named "~$" followed by the document's name with its first two
+// characters removed. Its whole content is the name of whoever has the file
+// open, which is how a second person gets told the document is locked for
+// editing by somebody.
+//
+// It is deleted on a clean close and survives a crash, a force quit or a
+// dropped connection, so they accumulate. They matter here because a lock
+// file is not a document with metadata inside it: it is a file that is
+// nothing but a person's name, and it can name somebody other than the
+// person sending the folder on.
+//
+// Layout, from a real one: a length byte, the name in the local single-byte
+// encoding, padding, then the same length as a 16-bit value and the name
+// again in UTF-16LE. The wide copy is the one read here, because it is the
+// one that survives a name the single-byte encoding cannot spell.
+
+const isLockName = (name) => /^~\$/.test(name);
+
+// The document this was written for. Office drops the first two characters
+// of the name to make room for the marker, so what is left is a suffix, not
+// a filename: "~$deo 2 transcript.docx" belonged to "video 2 transcript.docx".
+function documentSuffix(name) {
+  return isLockName(name) ? name.slice(2) : null;
+}
+
+function ownerName(buf) {
+  if (!buf || buf.length < 8) return null;
+
+  // The wide copy sits after the single-byte one. Its own length prefix is a
+  // 16-bit little-endian count of characters, and it has to agree with the
+  // byte at the start for this to be the shape we think it is.
+  const declared = buf[0];
+  if (declared === 0 || declared > 52) return null;
+
+  for (let i = 1; i + 2 + declared * 2 <= buf.length; i++) {
+    if (buf.readUInt16LE(i) !== declared) continue;
+    const wide = buf.subarray(i + 2, i + 2 + declared * 2);
+    const name = wide.toString('ucs2');
+    if (plausible(name)) return name;
+  }
+
+  // Fall back to the single-byte copy for a file that does not carry the
+  // wide one where expected.
+  const narrow = buf.subarray(1, 1 + declared).toString('latin1');
+  return plausible(narrow) ? narrow : null;
+}
+
+// A name, not a run of padding that happened to line up. Names have spaces
+// in them, so it is the control characters that rule a candidate out.
+function plausible(s) {
+  if (!s || s.length < 2 || s.length > 52) return false;
+  if (/[\x00-\x1f]/.test(s)) return false;
+  return /[A-Za-z]{2}/.test(s);
+}
+
+module.exports = { isLockName, documentSuffix, ownerName };
+
+});
+
+__define("lib/aggregate.js", function (module, exports, require) {
+'use strict';
+// What a set of documents says that no single one of them does.
+//
+// A report answers "what is in this file". Read a folder and a different
+// question becomes answerable: what runs through all of them. Two of those
+// answers cannot be reached any other way.
+//
+// The first is identity. One file saying "William Parker" is a name. Nineteen
+// files saying "Joseph Parker" and six saying "William Parker" is the fact
+// that those are one person, which matters to anybody publishing under one of
+// the two names and not the other.
+//
+// The second is ancestry. Word stamps each editing session with a random
+// 32-bit id and leaves the whole table in the file, and the ids travel with
+// text that is copied between documents. Two files sharing several is
+// evidence they have content in common, and it holds where a shared rsidRoot
+// does not, because rsidRoot only says which document a file was started from.
+//
+// Pure: it takes reports and returns a summary. Nothing here reads a file or
+// formats anything for a screen.
+
+const { looksIdentifying, usernameFromPath } = require('./report');
+
+// Sharing even one session id is unlikely by chance, since the ids are random
+// across 32 bits. Two is the bar anyway: a house style copied between files,
+// or a document repeatedly saved from one template, can put a small number of
+// ids in common without the text having travelled.
+const SHARED_RSIDS = 2;
+
+function tally(entries) {
+  const counts = new Map();
+  for (const value of entries) {
+    if (value == null || value === '') continue;
+    counts.set(value, (counts.get(value) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+}
+
+// Which documents have editing-session ids in common, as groups. Every file
+// is compared with every other, which is fine for a folder and would need
+// rethinking for a disk.
+function lineage(reports) {
+  const withIds = reports
+    .map((r) => ({ name: r.file.name, path: r.file.path, sha: r.file.sha256, ids: new Set(r.rsids || []) }))
+    .filter((r) => r.ids.size > 0);
+
+  const links = [];
+  for (let i = 0; i < withIds.length; i++) {
+    for (let j = i + 1; j < withIds.length; j++) {
+      // The same file twice is not shared ancestry. Reading a folder that
+      // holds both a document and an archive containing it produced a group
+      // pairing the document with itself, listing one name twice and calling
+      // it evidence.
+      if (withIds[i].sha && withIds[i].sha === withIds[j].sha) continue;
+      let shared = 0;
+      for (const id of withIds[i].ids) if (withIds[j].ids.has(id)) shared++;
+      if (shared >= SHARED_RSIDS) links.push({ a: i, b: j, shared });
+    }
+  }
+  if (!links.length) return [];
+
+  // Anything linked, directly or through another file, belongs in one group.
+  const owner = withIds.map((_, i) => i);
+  const find = (i) => (owner[i] === i ? i : (owner[i] = find(owner[i])));
+  for (const { a, b } of links) owner[find(a)] = find(b);
+
+  const groups = new Map();
+  withIds.forEach((file, i) => {
+    const key = find(i);
+    if (!groups.has(key)) groups.set(key, { files: [], shared: 0, seen: new Set() });
+    const g = groups.get(key);
+    // A group is a set of documents. The same one read twice, loose in the
+    // folder and again inside an archive, is one document and is named once.
+    if (file.sha && g.seen.has(file.sha)) return;
+    if (file.sha) g.seen.add(file.sha);
+    g.files.push(file.name);
+  });
+  for (const { a, shared } of links) {
+    const g = groups.get(find(a));
+    g.shared = Math.max(g.shared, shared);
+  }
+
+  return [...groups.values()]
+    .filter((g) => g.files.length > 1)
+    .map((g) => ({ files: g.files.sort(), shared: g.shared }))
+    .sort((a, b) => b.files.length - a.files.length);
+}
+
+// Names that may belong to one person. A folder of coursework holds a dozen
+// names because a dozen people wrote the documents in it, so counting the
+// distinct ones says nothing. What says something is two spellings that point
+// at the same person, because publishing under one links it to the other.
+//
+// Two strengths, and they must not be stated alike. "williamparker" and
+// "William Parker" reduce to the same letters and are the same name written
+// two ways. Sharing a surname is a question, not a fact: two people called
+// Parker are common.
+const nameKey = (s) => s.toLowerCase().replace(/[^a-z]/g, '');
+const surnameOf = (s) => {
+  const parts = String(s).trim().split(/\s+/);
+  return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : null;
+};
+
+// An author field often holds a list rather than a person: a PDF of a book
+// carries "Garci R. de Montalvo, Edwin B. Place, and Herbert C. Behm" in one
+// string. Reading a surname off the end of that produces a match with the
+// last author of an unrelated book, which is worse than saying nothing.
+function looksLikeOneName(s) {
+  if (/[,;]| and /i.test(s)) return false;
+  const words = String(s).trim().split(/\s+/);
+  return words.length <= 4;
+}
+
+function relatedNames(names) {
+  const unique = [...new Set(names)].filter(looksLikeOneName);
+  const sameSpelling = [];
+  const byKey = new Map();
+  for (const n of unique) {
+    const k = nameKey(n);
+    if (!k) continue;
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(n);
+  }
+  for (const group of byKey.values()) if (group.length > 1) sameSpelling.push(group.sort());
+
+  // An account name arrives with the spaces already gone: "williamparker"
+  // beside "William Parker" or "Joseph Parker". It has no surname to read off
+  // it, so it is matched by tail against the surnames the other names supply.
+  // Four letters minimum, or every name ending in "lee" or "day" collides.
+  const known = new Set(unique.map(surnameOf).filter((s) => s && s.length >= 4));
+  const surnameFor = (n) => {
+    const direct = surnameOf(n);
+    if (direct) return direct;
+    const squashed = nameKey(n);
+    let best = null;
+    for (const s of known) {
+      if (squashed.length > s.length && squashed.endsWith(s) && (!best || s.length > best.length)) best = s;
+    }
+    return best;
+  };
+
+  // Surnames, counted over names that were not already matched outright.
+  const bySurname = new Map();
+  for (const n of unique) {
+    const s = surnameFor(n);
+    if (!s) continue;
+    if (!bySurname.has(s)) bySurname.set(s, new Set());
+    bySurname.get(s).add(n);
+  }
+  const sameSurname = [...bySurname.values()]
+    .map((set) => [...set].sort())
+    .filter((group) => group.length > 1 && !sameSpelling.some((g) => g.join() === group.join()));
+
+  return { sameSpelling, sameSurname };
+}
+
+// A document inside an archive is still a document in the folder. Somebody
+// asking who appears across a set of files does not mean "except the ones in
+// the zip", so the nested reports are counted alongside the loose ones.
+function flatten(reports) {
+  const out = [];
+  const visit = (r) => {
+    out.push(r);
+    (r.contents || []).forEach(visit);
+  };
+  reports.forEach(visit);
+  return out;
+}
+
+function aggregate(topLevel, { lockFiles = [] } = {}) {
+  const reports = flatten(topLevel);
+  const people = [];
+  const accounts = [];
+  const emails = [];
+  const orgs = [];
+  const software = [];
+  const shares = [];
+
+  for (const r of reports) {
+    // A name that is really a library's name, or an Office default, is not a
+    // person and must not be counted as one.
+    r.people.filter((p) => looksIdentifying(p.name)).forEach((p) => people.push(p.name));
+    r.emails.forEach((e) => emails.push(e.address));
+    r.orgs.forEach((o) => orgs.push(o.name));
+    if (r.producer) software.push(r.producer);
+    for (const p of r.paths) {
+      const user = usernameFromPath(p.value);
+      if (user && looksIdentifying(user)) accounts.push(user);
+      if (p.value.startsWith('\\\\')) shares.push(p.value.split('\\').filter(Boolean)[0]);
+    }
+  }
+
+  return {
+    // What was asked about, and what that turned out to contain.
+    files: topLevel.length,
+    documents: reports.length,
+    people: tally(people),
+    // Account names come off file paths and are how the same person shows up
+    // squashed to one word, so they belong in the comparison.
+    related: relatedNames([...people, ...accounts]),
+    accounts: tally(accounts),
+    emails: tally(emails),
+    orgs: tally(orgs),
+    software: tally(software),
+    shares: tally(shares),
+    lineage: lineage(reports),
+    // Not documents, so they are not in reports at all: a lock file is a file
+    // whose entire content is the name of whoever had the document open.
+    lockFiles: tally(lockFiles.map((l) => l.owner).filter(Boolean)),
+    lockFileCount: lockFiles.length,
+  };
+}
+
+// One line of a folder listing. A full report carries every raw field the
+// parser found, and forty of them crossing a bridge to fill a table showing
+// eight columns is a cost paid for nothing; opening a row asks for that
+// file's report separately.
+//
+// It lives here rather than in either front end because both of them build
+// this list, and a row that means one thing in the app and another on the
+// page is worse than no row at all.
+function folderRow(report) {
+  const e = report.effort || {};
+  const worst = (report.origin || [])[0] || null;
+  return {
+    name: report.file.name,
+    path: report.file.path,
+    size: report.file.size,
+    format: report.format,
+    producer: report.producer || null,
+    words: (report.stats || {}).words ?? null,
+    minutes: e.minutes ?? null,
+    humanTime: e.humanTime || null,
+    textSessions: e.textSessions ?? null,
+    largestBlockShare: e.largestBlockShare ?? null,
+    revisions: e.revisions ?? null,
+    wordsPerMinute: e.wordsPerMinute ?? null,
+    // The named people are what a set of coursework gets compared on: a
+    // submission carrying somebody else's name is the whole question.
+    people: (report.people || []).filter((p) => !p.generic).map((p) => p.name),
+    origin: worst ? { severity: worst.severity, short: worst.short || worst.title } : null,
+    originCount: (report.origin || []).length,
+    anomalyCount: (report.anomalies || []).length,
+    error: null,
+  };
+}
+
+module.exports = { aggregate, lineage, relatedNames, tally, folderRow, SHARED_RSIDS };
 
 });
 
@@ -6089,16 +6510,24 @@ function fixedTrees() {
 // uncompressed size is not known ahead of time and back-references have to
 // be able to read what has already been written.
 class Out {
-  constructor(hint) {
-    this.buf = new Uint8Array(Math.max(1024, hint | 0));
+  // `max` is Node's maxOutputLength, and it is checked here because room() is
+  // the one place every write path passes through. A zip entry can claim any
+  // uncompressed size it likes, so the only honest place to stop a stream that
+  // expands without end is while it is expanding.
+  constructor(hint, max) {
+    this.max = max || Infinity;
+    this.buf = new Uint8Array(Math.min(Math.max(1024, hint | 0), this.max === Infinity ? Infinity : this.max));
     this.len = 0;
   }
 
   room(n) {
+    if (this.len + n > this.max) {
+      throw new Error(`Cannot create a Buffer longer than ${this.max} bytes`);
+    }
     if (this.len + n <= this.buf.length) return;
     let size = this.buf.length;
     while (size < this.len + n) size *= 2;
-    const next = new Uint8Array(size);
+    const next = new Uint8Array(Math.min(size, this.max === Infinity ? size : this.max));
     next.set(this.buf.subarray(0, this.len));
     this.buf = next;
   }
@@ -6124,9 +6553,9 @@ class Out {
   }
 }
 
-function inflateRaw(data, hint) {
+function inflateRaw(data, hint, max) {
   const br = new BitReader(data);
-  const out = new Out(hint || data.length * 4);
+  const out = new Out(hint || data.length * 4, max);
 
   for (;;) {
     const final = br.bits(1);
@@ -6365,11 +6794,11 @@ function adler32(data) {
 
 // ---------- the Node-shaped surface lib/ calls ----------
 
-function inflateRawSync(buf) {
-  return inflateRaw(buf);
+function inflateRawSync(buf, opts) {
+  return inflateRaw(buf, 0, opts && opts.maxOutputLength);
 }
 
-function inflateSync(buf) {
+function inflateSync(buf, opts) {
   if (buf.length < 2) throw new Error('not a zlib stream');
   const cmf = buf[0];
   const flg = buf[1];
@@ -6379,7 +6808,7 @@ function inflateSync(buf) {
     throw new Error('not a zlib stream');
   }
   const start = (flg & 0x20) ? 6 : 2; // skip a preset dictionary id if present
-  return inflateRaw(buf.subarray(start));
+  return inflateRaw(buf.subarray(start), 0, opts && opts.maxOutputLength);
 }
 
 function deflateRawSync(buf) {
@@ -6601,6 +7030,11 @@ var api = {
   humanDuration: __load('lib/analyze.js').humanDuration,
   scrub: __load('lib/scrub.js').scrub,
   scrubbedName: __load('lib/scrub.js').scrubbedName,
+  READABLE_EXT: __load('lib/analyze.js').READABLE_EXT,
+  aggregate: __load('lib/aggregate.js').aggregate,
+  folderRow: __load('lib/aggregate.js').folderRow,
+  pick: __load('lib/pick.js'),
+  lockfile: __load('lib/lockfile.js'),
   Buffer: Buffer,
 };
 

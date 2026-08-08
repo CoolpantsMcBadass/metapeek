@@ -42,6 +42,13 @@ const MODULES = [
   'lib/image.js',
   'lib/scrub.js',
   'lib/analyze.js',
+  // Reading a folder on the page. pick.js holds the rules for what counts as
+  // a document, so a folder read in the browser comes back with the same
+  // files in it as the same folder read in the app; aggregate.js is what a
+  // set of documents says that no one of them does. Neither touches fs.
+  'lib/pick.js',
+  'lib/lockfile.js',
+  'lib/aggregate.js',
   'web/shims/buffer.js',
   'web/shims/zlib.js',
   'web/shims/crypto.js',
@@ -159,6 +166,11 @@ var api = {
   humanDuration: __load('lib/analyze.js').humanDuration,
   scrub: __load('lib/scrub.js').scrub,
   scrubbedName: __load('lib/scrub.js').scrubbedName,
+  READABLE_EXT: __load('lib/analyze.js').READABLE_EXT,
+  aggregate: __load('lib/aggregate.js').aggregate,
+  folderRow: __load('lib/aggregate.js').folderRow,
+  pick: __load('lib/pick.js'),
+  lockfile: __load('lib/lockfile.js'),
   Buffer: Buffer,
 };
 

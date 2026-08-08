@@ -104,6 +104,106 @@
     });
   }
 
+  // Reading a folder, without a filesystem.
+  //
+  // `webkitdirectory` on a file input is the whole of what a browser will
+  // give: the user picks a folder and the page receives every file under it,
+  // already walked, each carrying a `webkitRelativePath`. So the page never
+  // descends anything; it filters a flat list instead, and lib/pick.js holds
+  // the rules so that the same folder read here and read in the app comes
+  // back with the same documents in it.
+  //
+  // Two of the app's three exclusions have no meaning here and are simply
+  // absent: iCloud eviction is a filesystem state a browser cannot see, and
+  // there is nothing to say about folders that could not be opened, because
+  // the browser opened all of them before handing the list over.
+  const MAX_FOLDER_FILES = 400;
+
+  // Set by pickFolder, read once by analyzeFolder.
+  let pendingFolder = null;
+
+  function chooseFolder() {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.webkitdirectory = true;
+      input.multiple = true;
+      input.style.display = 'none';
+      document.body.appendChild(input);
+      input.addEventListener('change', () => {
+        const picked = [...input.files];
+        input.remove();
+        resolve(picked);
+      });
+      input.click();
+    });
+  }
+
+  // The folder's own name, which is the first segment of every relative path
+  // the browser hands over.
+  function folderNameOf(files) {
+    const first = files[0] && files[0].webkitRelativePath;
+    return (first && first.split('/')[0]) || 'folder';
+  }
+
+  async function analyzeFolderFiles(chosen) {
+    if (!chosen.length) return { ok: false, error: 'That folder is empty.' };
+    const folder = folderNameOf(chosen);
+
+    const lockFiles = [];
+    const wanted = [];
+    for (const file of chosen) {
+      const rel = file.webkitRelativePath || file.name;
+      if (core.pick.skipRelative(rel)) continue;
+      if (core.lockfile.isLockName(file.name)) {
+        lockFiles.push(file);
+        continue;
+      }
+      if (core.pick.wantFile(file.name, core.READABLE_EXT)) wanted.push(file);
+    }
+    if (!wanted.length) {
+      return { ok: false, error: `Nothing readable in ${folder}. Documents in formats MetaPeek knows are what it looks for.` };
+    }
+
+    // Sorted so reading the same folder twice reads the same way twice, the
+    // way the app's walk is. A browser's file order is not guaranteed.
+    wanted.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
+    const capped = wanted.slice(0, MAX_FOLDER_FILES);
+
+    // A lock file is not a document. It is a file whose whole content is the
+    // name of whoever had the document open, and that name is worth having.
+    const named = [];
+    for (const file of lockFiles) {
+      try {
+        const owner = core.lockfile.ownerName(core.Buffer.from(await file.arrayBuffer()));
+        if (owner) named.push({ name: file.name, owner, of: core.lockfile.documentSuffix(file.name) });
+      } catch { /* a lock file we cannot read says nothing */ }
+    }
+
+    const reports = [];
+    const rows = [];
+    for (const file of capped) {
+      // Registered as it is read, so clicking a row can open that document's
+      // own report through the same path table every other file goes through.
+      const virtualPath = register(file);
+      const res = await analyzeVirtual(virtualPath);
+      if (res.ok) {
+        reports.push(res.report);
+        rows.push(core.folderRow(res.report));
+      } else {
+        rows.push({ name: file.name, path: virtualPath, error: res.error });
+      }
+    }
+
+    return {
+      ok: true,
+      folder,
+      rows,
+      across: core.aggregate(reports, { lockFiles: named }),
+      skipped: { overCap: wanted.length - capped.length, evicted: 0, unreadable: 0 },
+    };
+  }
+
   const noop = () => {};
 
   window.metapeek = {
@@ -123,10 +223,36 @@
 
     pickFiles: (multiple) => chooseFiles(multiple),
 
-    scrubFile: async (virtualPath) => {
+    // app.js picks a folder and then asks for it by path, because that is
+    // what the app does. A browser never gives a path, so the chosen files
+    // wait here between the two calls under a token shaped like one, the
+    // same trick every single file already goes through.
+    pickFolder: async () => {
+      const chosen = await chooseFolder();
+      if (!chosen.length) return null;
+      pendingFolder = chosen;
+      return `/opened/folder/${folderNameOf(chosen)}`;
+    },
+
+    analyzeFolder: async (token) => {
+      const chosen = pendingFolder;
+      pendingFolder = null;
+      if (!chosen) return { ok: false, error: 'That folder is no longer open. Choose it again.' };
+      const res = await analyzeFolderFiles(chosen);
+      if (res.ok) res.folder = token;
+      return res;
+    },
+
+    // The depth is chosen in the page, the same question the app asks. An
+    // unrecognised one is refused here rather than falling through to the
+    // destructive default.
+    scrubFile: async (virtualPath, level) => {
       try {
+        if (level != null && level !== 'identity' && level !== 'history') {
+          return { ok: false, error: `"${level}" is not a cleaning depth. Choose identity or history.` };
+        }
         const buf = await bytesFor(virtualPath);
-        const result = core.scrub(buf);
+        const result = core.scrub(buf, { level: level || 'history' });
         if (!result.ok) return { ok: false, error: result.reason };
         const name = core.scrubbedName(virtualPath.split('/').pop());
         download(result.data, name);
@@ -153,6 +279,9 @@
     // No native menu bar on a web page; the toolbar carries every action.
     // Keyboard shortcuts are wired below instead.
     onMenu: (fn) => { window.metapeek._menu = fn; },
+    // No native menu bar on the page, so nothing switches the reading order
+    // there yet and app.js keeps its default.
+    onLens: noop,
     onOpenPath: noop,
     onOpenPair: noop,
     onStatus: noop,
@@ -166,6 +295,7 @@
     const k = e.key.toLowerCase();
     let action = null;
     if (k === 'o') action = e.shiftKey ? 'compare' : 'open';
+    else if (k === 'f' && e.shiftKey) action = 'open-folder';
     else if (k === 's') action = e.shiftKey ? 'save-json' : 'save-markdown';
     else if (k === 'c' && e.shiftKey) action = 'copy-markdown';
     if (action) {

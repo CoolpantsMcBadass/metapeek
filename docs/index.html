@@ -7,15 +7,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- No connect-src at all: the page is not permitted to open a network
-     connection, so the promise that nothing is uploaded is enforced by the
-     browser rather than merely stated. script-src stays 'self', so no code
-     from anywhere else ever runs here.
-     The single exception is the counting pixel at the end of the body, which
-     is an img-src and not a connection. That is the whole reason it is a
-     pixel rather than GoatCounter's usual script: the two guarantees worth
-     having on this page survive it. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data: https://deflockcobb.goatcounter.com; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<!-- No connect-src at all, and every other source is 'self': the page is not
+     permitted to reach any other host by any means the browser offers, so the
+     promise that nothing is uploaded is enforced rather than merely stated.
+     There is deliberately no exception. A visit counter used to sit in
+     img-src, which was one host away from being able to say a page had been
+     opened; on a tool whose whole claim is that nothing leaves the machine,
+     knowing how many people used it was not worth the asterisk. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>MetaPeek — see what a document remembers</title>
 <meta name="description" content="Drop a document in and read what it quietly records about you: who wrote it, how long it took, and what it gives away. Runs entirely in your browser.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -42,6 +41,9 @@
   <div class="tools" id="tools">
     <button type="button" class="tool" id="t-open" data-tip="Open a file…">
       <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/></svg>
+    </button>
+    <button type="button" class="tool" id="t-folder" data-tip="Read a whole folder…">
+      <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/><path d="M4.4 9.2h6.2M4.4 7.2h6.2"/></svg>
     </button>
     <button type="button" class="tool" id="t-compare" data-tip="Compare two files…">
       <svg viewBox="0 0 15 15" aria-hidden="true"><rect x="1.6" y="2.6" width="5.4" height="9.8" rx="1"/><rect x="8" y="2.6" width="5.4" height="9.8" rx="1"/></svg>
@@ -92,6 +94,10 @@
 
     <!-- Two files -->
     <section class="screen sheet hidden" id="compare"></section>
+
+    <!-- What a set of documents says that no one of them does. The browser
+         walks the folder itself, through a directory input. -->
+    <section class="screen sheet hidden" id="folder"></section>
   </main>
 
   <footer class="tray hidden" id="tray"></footer>
@@ -107,16 +113,20 @@
 <p class="colophon">
   Your document is read in this tab and never uploaded. The page is served with
   a policy that forbids it from opening a network connection at all and from
-  running code from anywhere else, so it works with the network switched off
-  and your document cannot leave the machine you are reading this on. The one
-  thing it loads is the counting pixel below: a visit tally, no cookies,
-  nothing about you or your file.
+  loading anything from anywhere else, so it works with the network switched
+  off and your document cannot leave the machine you are reading this on.
+  There is no counter, no cookie and no third-party request of any kind: once
+  this page has loaded, it never contacts anything again.
   <a href="https://github.com/CoolpantsMcBadass/metapeek">Source and the desktop app</a>.
 </p>
 
 <div class="veil" id="veil" aria-hidden="true">
   <p class="veil-hint" id="veil-hint">One file</p>
 </div>
+
+<!-- Asks which depth to clean to. app.js is shared with the desktop build and
+     expects to find this here. -->
+<div class="modal hidden" id="modal"></div>
 
 <div class="tip" id="tip" role="tooltip" aria-hidden="true"></div>
 
@@ -125,13 +135,5 @@
 <script src="metapeek.bundle.js"></script>
 <script src="bridge.js"></script>
 <script src="app.js"></script>
-
-<!-- GoatCounter, as a plain image rather than its usual script.
-     No cookies, no third-party JavaScript, and nothing sent about the file
-     you opened: the URL below is fixed, and the page has no way to add to it.
-     It shares the deflockcobb account, so ?p= names this site to keep the two
-     apart in the dashboard. -->
-<img class="tally" src="https://deflockcobb.goatcounter.com/count?p=/metapeek&amp;t=MetaPeek"
-     alt="" width="1" height="1" aria-hidden="true" referrerpolicy="no-referrer-when-downgrade">
 </body>
 </html>

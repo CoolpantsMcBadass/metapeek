@@ -15,7 +15,9 @@ contextBridge.exposeInMainWorld('metapeek', {
   analyzePath: (p) => ipcRenderer.invoke('analyze-path', p),
   analyzeBuffer: (name, bytes) => ipcRenderer.invoke('analyze-buffer', { name, bytes }),
   pickFiles: (multiple) => ipcRenderer.invoke('pick-files', !!multiple),
-  scrubFile: (p) => ipcRenderer.invoke('scrub-file', p),
+  pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  analyzeFolder: (p) => ipcRenderer.invoke('analyze-folder', p),
+  scrubFile: (p, level) => ipcRenderer.invoke('scrub-file', { path: p, level }),
   uncoverFile: (p) => ipcRenderer.invoke('uncover-file', p),
   reveal: (p) => ipcRenderer.invoke('reveal', p),
   saveText: (text, defaultName) => ipcRenderer.invoke('save-text', { text, defaultName }),
@@ -27,4 +29,5 @@ contextBridge.exposeInMainWorld('metapeek', {
   onOpenPath: (fn) => ipcRenderer.on('open-path', (_e, p) => fn(p)),
   onOpenPair: (fn) => ipcRenderer.on('open-pair', (_e, pair) => fn(pair)),
   onStatus: (fn) => ipcRenderer.on('status', (_e, text) => fn(text)),
+  onLens: (fn) => ipcRenderer.on('lens', (_e, lens) => fn(lens)),
 });

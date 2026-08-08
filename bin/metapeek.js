@@ -11,13 +11,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { analyze, READABLE_EXT } = require('../lib/analyze');
-const { readResilient, describeReadError, isEvicted } = require('../lib/readfile');
+const { analyze } = require('../lib/analyze');
+const { readResilient, describeReadError } = require('../lib/readfile');
 const { SEV } = require('../lib/report');
 const { aggregate } = require('../lib/aggregate');
+const { collectFiles } = require('../lib/collect');
 const { scrub, scrubbedName } = require('../lib/scrub');
 const { uncover, uncoveredName } = require('../lib/uncover');
-const lock = require('../lib/lockfile');
 
 const USAGE = `metapeek — see what a document remembers
 
@@ -82,96 +82,6 @@ function allFindings(report) {
 
 function worstSeverity(report) {
   return allFindings(report).reduce((n, f) => Math.max(n, SEV[f.severity] ?? 0), -1);
-}
-
-// Folders that are never documents, and would otherwise take far longer to
-// walk than the documents beside them.
-const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', 'dist', 'out', 'build']);
-
-// On macOS a document is not always a file. Keynote, Pages and Numbers can
-// each save as a bundle: a folder the Finder draws as one icon. Walking into
-// one turns a single presentation into sixty rows of its own placeholder art,
-// which is the opposite of what reading a folder is for.
-//
-// lib/iwork.js reads the one-file form of all three. The bundle form is a
-// directory, so there is no archive to open, and it is skipped as one item
-// rather than rummaged through.
-const BUNDLE_EXT = new Set([
-  'key', 'pages', 'numbers', 'app', 'rtfd', 'band', 'photoslibrary',
-  'fcpbundle', 'imovielibrary', 'sparsebundle', 'framework', 'bundle', 'download',
-]);
-
-// Word writes a lock file beside an open document: same name behind "~$",
-// 162 bytes of owner name. It is not the document, so it is kept out of the
-// table, but it is not nothing either, and what it names goes in the summary.
-const isLockFile = lock.isLockName;
-
-// Everything worth reading under the paths given, files kept as given and
-// folders walked. Sorted so a run over the same folder reads the same way
-// twice.
-//
-// Under "Optimize Mac Storage" a file that has not been opened in a while is
-// evicted: the name stays on disk and the contents live only in iCloud, and
-// reading one fetches it back. That is right for a file somebody asked for by
-// name, and wrong for a folder: pointing this at ~/Desktop found 315 evicted
-// files, so a scan that looked like reading turned into a download of most of
-// a gigabyte nobody asked for. Walked files that are not here are counted and
-// skipped, and --download says to fetch them after all.
-function collectFiles(inputs, { all = false, download = false } = {}) {
-  const files = [];
-  const missing = [];
-  const lockFiles = [];
-  const evicted = [];
-
-  const walk = (dir) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      missing.push(dir);
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const e of entries) {
-      if (isLockFile(e.name)) {
-        // Read for the name inside rather than analysed as a document.
-        try {
-          const owner = lock.ownerName(fs.readFileSync(path.join(dir, e.name)));
-          lockFiles.push({ name: e.name, owner, of: lock.documentSuffix(e.name) });
-        } catch { /* a lock file we cannot read says nothing */ }
-        continue;
-      }
-      if (e.name.startsWith('.')) continue;
-      const full = path.join(dir, e.name);
-      const ext = path.extname(e.name).slice(1).toLowerCase();
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && !BUNDLE_EXT.has(ext)) walk(full);
-      } else if (e.isFile() && (all || READABLE_EXT.has(ext))) {
-        let stat = null;
-        try { stat = fs.statSync(full); } catch { /* let the read report it */ }
-        if (stat && !download && isEvicted(stat)) evicted.push(full);
-        else files.push(full);
-      }
-    }
-  };
-
-  for (const input of inputs) {
-    let stat;
-    try {
-      stat = fs.statSync(input);
-    } catch {
-      // Named directly and not there: that is an error, unlike a file inside
-      // a folder that merely did not match the filter.
-      missing.push(input);
-      continue;
-    }
-    // A file named on the command line is read whatever it is called. The
-    // filter exists to keep a folder walk sane, not to refuse a direct
-    // instruction.
-    if (stat.isDirectory()) walk(input);
-    else files.push(input);
-  }
-  return { files, missing, lockFiles, evicted };
 }
 
 // Writes the cleaned copy beside the original, never over it, and never over
@@ -248,7 +158,7 @@ function printReport(report) {
     report.leaks.forEach((l) => console.log(`  ${l.severity.toUpperCase().padEnd(6)} ${l.title}\n         ${l.detail}`));
   }
   if (report.anomalies.length) {
-    console.log('\n ODDITIES');
+    console.log('\n DATE CONFLICTS');
     report.anomalies.forEach((a) => console.log(`  ${a.severity.toUpperCase().padEnd(6)} ${a.title}\n         ${a.detail}`));
   }
   // How the document came to exist. The window has shown this since it was
