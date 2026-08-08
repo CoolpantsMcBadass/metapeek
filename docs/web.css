@@ -102,3 +102,16 @@ body {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Reading a folder is the one action on this page where the browser puts its
+   own words in front of the user's, and they are the wrong words: choosing a
+   directory raises a prompt about "uploading" it. Nothing is uploaded, and
+   the page's whole claim is that nothing can be, so the caution is answered
+   here rather than left to be discovered mid-prompt.
+   Web only: the desktop app opens a native folder dialog and says no such
+   thing, which is why this sits in web.css and not in the shared stylesheet. */
+.idle-caution {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}

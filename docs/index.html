@@ -42,7 +42,7 @@
     <button type="button" class="tool" id="t-open" data-tip="Open a file…">
       <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/></svg>
     </button>
-    <button type="button" class="tool" id="t-folder" data-tip="Read a whole folder…">
+    <button type="button" class="tool" id="t-folder" data-tip="Read a whole folder… your browser will say “upload”, but nothing is sent">
       <svg viewBox="0 0 15 15" aria-hidden="true"><path d="M1.8 11.8V4.2h4l1.4 1.6h5v6z"/><path d="M4.4 9.2h6.2M4.4 7.2h6.2"/></svg>
     </button>
     <button type="button" class="tool" id="t-compare" data-tip="Compare two files…">
@@ -79,6 +79,12 @@
       <button class="btn btn-key" id="browse">Choose a file</button>
       <p class="idle-fine">Word, Excel, PowerPoint, OpenDocument, PDF, RTF and photos.
         Your file is read in this tab and never uploaded.</p>
+      <p class="idle-fine idle-caution">The folder button reads a whole folder at
+        once. Choosing one makes the browser ask about “uploading” it, which is
+        its own wording for handing files to a page and the only phrasing it
+        offers. Nothing is sent: the same policy that blocks this page from
+        opening a network connection is still in force, and you can watch it
+        work with the network switched off.</p>
     </section>
 
     <!-- Reading -->
